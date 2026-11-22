@@ -89,6 +89,28 @@ class VehicleSearchTest(IsolatedAsyncioTestCase):
         self.assertEqual(vehicle_query("сравни все линкоры"), {})
         self.assertEqual(vehicle_query("что такое емат"), {})
 
+    async def test_reports_missing_faction_without_using_other_factions_card(self):
+        pipe = Pipe()
+        colonial = {
+            "vehicle_faction": "colonial",
+            "vehicle_name": "Actaeon",
+            "source": "foxhole_wiki",
+            "url": "https://foxhole.wiki.gg/wiki/T12",
+        }
+        pipe.vehicle_cards = AsyncMock(side_effect=[[], [colonial]])
+        answer, card = await pipe.resolve_vehicle(None, "характеристики танкетки варденов", [])
+        self.assertIsNone(card)
+        self.assertIn("нет техники класса **Tankette** у варденов", answer)
+        self.assertIn("**Actaeon** относится к технике колониалов", answer)
+        self.assertIn(colonial["url"], answer)
+
+        shared = {**colonial, "vehicle_faction": "both"}
+        pipe.vehicle_cards = AsyncMock(side_effect=[[], [colonial, shared]])
+        self.assertEqual(
+            await pipe.resolve_vehicle(None, "характеристики танкетки варденов", []),
+            ("", shared),
+        )
+
     async def test_asks_only_when_multiple_models_fit_and_resolves_reply(self):
         pipe = Pipe()
         titan = {"vehicle_name": "Titan", "article_title": "Titan"}

@@ -1,6 +1,6 @@
 """
 title: Foxhole RAG
-version: 1.3.2
+version: 1.3.3
 description: Поиск по архиву Foxhole и словарю с ответами локальной модели.
 """
 
@@ -60,6 +60,7 @@ VEHICLE_CLASSES = {
     "battle tank": r"бт|боев\w+ танк\w*|battle tanks?",
     "super tank": r"супертанк\w*|super tanks?",
     "light tank": r"л[её]гк\w+ танк\w*|light tanks?",
+    "tankette": r"танкет\w*|tankettes?",
     "armoured car": r"бронеавтомобил\w*|бронемашин\w*|armou?red cars?",
     "truck": r"грузовик\w*|trucks?",
 }
@@ -311,9 +312,29 @@ class Pipe:
             return "", None
         cards = await self.vehicle_cards(session, filters)
         normalized = question.casefold()
+        faction = filters.get("vehicle_faction")
+        if not cards and faction and VEHICLE_SPEC_REQUEST.match(normalized.strip()):
+            class_cards = await self.vehicle_cards(session, {"vehicle_class": filters["vehicle_class"]})
+            cards = [card for card in class_cards if card["vehicle_faction"] == "both"]
+            other_faction = "colonial" if faction == "warden" else "warden"
+            sample = next((card for card in class_cards if card["vehicle_faction"] == other_faction), None)
+            if not cards and sample:
+                title, url = source_title(sample, "")
+                vehicle_class = filters["vehicle_class"].title()
+                if re.search(r"[а-яё]", normalized):
+                    factions = {"warden": "варденов", "colonial": "колониалов"}
+                    answer = f"В карточках Foxhole Wiki нет техники класса **{vehicle_class}** у {factions[faction]}."
+                    example = f"**{sample['vehicle_name']}** относится к технике {factions[other_faction]}"
+                else:
+                    answer = f"The Foxhole Wiki index has no **{vehicle_class}** for the {faction.title()} faction."
+                    example = f"**{sample['vehicle_name']}** belongs to the {other_faction.title()} faction"
+                return f"{answer} {example}. [{title}]({url})", None
         named = [
             card for card in cards
-            if re.search(rf"(?<!\w){re.escape(card['vehicle_name'].casefold())}(?!\w)", normalized)
+            if any(
+                re.search(rf"(?<!\w){re.escape(name)}(?!\w)", normalized)
+                for name in card.get("vehicle_aliases", [card["vehicle_name"].casefold()])
+            )
         ]
         if len(named) == 1:
             return "", named[0]

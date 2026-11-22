@@ -1,6 +1,6 @@
 """
 title: Foxhole RAG
-version: 1.3.3
+version: 1.3.4
 description: Поиск по архиву Foxhole и словарю с ответами локальной модели.
 """
 
@@ -222,6 +222,7 @@ class Pipe:
         WIKI_COLLECTION: str = "foxhole_wiki_qwen3_06b"
         EMBEDDING_MODEL: str = "qwen3-embedding:0.6b"
         CHAT_MODEL: str = "qwen3:8b"
+        THINK_ENABLED: bool = Field(default=False, description="Включить рассуждение")
         DISCORD_ENABLED: bool = Field(default=False, description="Искать по сообщениям Discord")
         DISCORD_GUILD_ID: str = Field(default="", description="ID сервера для ссылок на сообщения")
         TOP_K: int = Field(default=5, ge=1, le=10)
@@ -511,12 +512,13 @@ class Pipe:
                 ]
 
             url = f"{self.valves.OLLAMA_URL.rstrip('/')}/api/chat"
+            think = self.valves.THINK_ENABLED and not task
             request = {
                 "model": self.valves.CHAT_MODEL,
                 "messages": messages,
                 "stream": stream,
-                "think": False,
-                "options": {"num_ctx": 8192, "num_predict": 750, "temperature": 0.2},
+                "think": think,
+                "options": {"num_ctx": 8192, "num_predict": 3072 if think else 750, "temperature": 0.2},
             }
             chunks = []
             if stream:

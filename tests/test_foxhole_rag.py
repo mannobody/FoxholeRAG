@@ -125,6 +125,24 @@ class VehicleSearchTest(IsolatedAsyncioTestCase):
         self.assertEqual(await pipe.resolve_vehicle(None, "Callahan", history), ("", callahan))
 
 
+class ThinkingTest(IsolatedAsyncioTestCase):
+    async def test_thinking_is_optional_and_only_final_answer_is_returned(self):
+        pipe = Pipe()
+        pipe.retrieve = AsyncMock(return_value=[{"text": "Пример данных для ответа."}])
+        messages = {"messages": [{"role": "user", "content": "Расскажи про игру"}]}
+        for enabled, task, expected in (
+            (False, None, False),
+            (True, None, True),
+            (True, "title_generation", False),
+        ):
+            pipe.valves.THINK_ENABLED = enabled
+            pipe.post = AsyncMock(return_value={"message": {"thinking": "internal", "content": "Ответ"}})
+            self.assertEqual(await pipe.pipe(messages, task), "Ответ")
+            request = pipe.post.await_args.args[-1]
+            self.assertIs(request["think"], expected)
+            self.assertEqual(request["options"]["num_predict"], 3072 if expected else 750)
+
+
 class DeployTest(TestCase):
     @patch("deploy_foxhole_rag.json.load")
     @patch("deploy_foxhole_rag.build_opener")

@@ -37,8 +37,25 @@ class VehicleImportTest(TestCase):
         self.assertIn("/wiki/Titan", summary)
         self.assertEqual(vehicle_specification(card[1], "характеристика линкора колонии и как его построить?"), "")
 
+    def test_collects_short_name_and_model_number_from_infobox(self):
+        import mwparserfromhell
+
+        from index_foxhole_wiki import vehicle_record
+
+        title = "85K-a “Spatha”"
+        document = mwparserfromhell.parse(f"{{{{Vehicle Infobox|name={title}}}}}")
+        self.assertEqual(vehicle_record(document, title)["vehicle_aliases"], ["85k-a", "85k-a “spatha”", "spatha"])
+
 
 class VehicleSearchTest(IsolatedAsyncioTestCase):
+    async def test_resolves_spatha_by_short_name_and_russian_forms(self):
+        pipe = Pipe()
+        card = {"vehicle_name": "85K-a “Spatha”"}
+        for question in ("характеристики спаты", "ТТХ танка Спаты", "характеристики Spatha"):
+            pipe.vehicle_cards = AsyncMock(return_value=[card])
+            self.assertEqual(await pipe.resolve_vehicle(None, question, []), ("", card))
+            pipe.vehicle_cards.assert_awaited_once_with(None, {"vehicle_aliases": "spatha"})
+
     async def test_routes_by_class_and_faction(self):
         pipe = Pipe()
         for question, faction, name in (

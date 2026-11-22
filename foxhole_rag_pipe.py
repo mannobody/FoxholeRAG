@@ -1,6 +1,6 @@
 """
 title: Foxhole RAG
-version: 1.3.0
+version: 1.3.1
 description: Поиск по архиву Foxhole и словарю с ответами локальной модели.
 """
 
@@ -76,6 +76,8 @@ VEHICLE_SPEC_REQUEST = re.compile(
     r"|^какие характеристики\s+|^(?:show(?: me)?\s+)?(?:specs|specifications)\s+"
     r"|^what are the (?:specs|specifications)\s+"
 )
+VEHICLE_SPEC_NAME_PREFIX = re.compile(r"^(?:(?:у|of|for|танка?|танку)\s+)+")
+SPATHA_NAME = re.compile(r"спат(?:а|ы|е|у|ой|ою)")
 VEHICLE_SPEC_FIELDS = {
     "vehicle_hp": ("Прочность (HP)", "Health (HP)"),
     "armour_hp": ("Броня (HP)", "Armour (HP)"),
@@ -277,12 +279,16 @@ class Pipe:
                         return "", card
 
         if not filters:
-            spec = VEHICLE_SPEC_REQUEST.match(question.casefold().strip())
+            normalized = question.casefold().strip()
+            spec = VEHICLE_SPEC_REQUEST.match(normalized)
             if spec:
-                name = question.casefold().strip()[spec.end():]
-                name = re.sub(r"^(?:у|of|for)\s+", "", name).strip(" .!?«»\"")
+                name = VEHICLE_SPEC_NAME_PREFIX.sub("", normalized[spec.end():]).strip(" .!?«»\"")
+                if SPATHA_NAME.fullmatch(name):
+                    name = "spatha"
                 if name:
-                    cards = await self.vehicle_cards(session, {"vehicle_name_key": name})
+                    cards = await self.vehicle_cards(session, {"vehicle_aliases": name})
+                    if not cards:
+                        cards = await self.vehicle_cards(session, {"vehicle_name_key": name})
                     return "", cards[0] if len(cards) == 1 else None
             return "", None
         cards = await self.vehicle_cards(session, filters)

@@ -72,12 +72,17 @@ def vehicle_record(document, title):
     ]
     if weapons:
         summary.append("Armament: " + ", ".join(weapons))
+    quoted_name = re.search(r'“([^”]+)”|"([^"]+)"', vehicle_name)
+    names = [vehicle_name, title]
+    if quoted_name:
+        names.extend([vehicle_name[:quoted_name.start()].strip(), quoted_name[1] or quoted_name[2]])
     return {
         "title": f"{title} — Vehicle Infobox",
         "record_type": "vehicle_infobox",
         "article_title": title,
         "vehicle_name": vehicle_name,
         "vehicle_name_key": vehicle_name.casefold(),
+        "vehicle_aliases": sorted({name.casefold() for name in names if name}),
         "vehicle_class": vehicle_class.casefold(),
         "vehicle_faction": faction.casefold(),
         "vehicle_stats": stats,

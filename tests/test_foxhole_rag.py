@@ -1,0 +1,87 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from deploy_foxhole_rag import update_function
+from foxhole_rag_pipe import Pipe, vehicle_query, vehicle_specification
+from index_foxhole_wiki import wiki_chunks
+
+
+class VehicleImportTest(TestCase):
+    def test_infobox_has_stable_id_and_preserves_article_chunk(self):
+        with TemporaryDirectory() as folder:
+            export = Path(folder) / "wiki.xml"
+            export.write_text(
+                """<mediawiki><page><title>Titan</title><ns>0</ns><revision><id>123</id>
+                <text>{{Vehicle Infobox|name=Titan|type=Battleship|faction=Col
+                |vehicle_hp=85960|crew=12|A1_ArmamentName=2 x Triple 150mm Cannon}}
+
+                Colonial battleship.
+                </text></revision></page></mediawiki>""",
+                encoding="utf-8",
+            )
+            card, article = list(wiki_chunks(export))
+            self.assertEqual(list(wiki_chunks(export, vehicles_only=True)), [card])
+        self.assertNotEqual(card[0], article[0])
+        self.assertEqual(card[1]["vehicle_class"], "battleship")
+        self.assertEqual(card[1]["vehicle_faction"], "colonial")
+        self.assertIn("Health (HP): 85960", card[1]["text"])
+        self.assertIn("Crew: 12", card[1]["text"])
+        self.assertIn("2 x Triple 150mm Cannon", card[1]["text"])
+        self.assertEqual(article[1]["text"], "Colonial battleship.")
+        summary = vehicle_specification(card[1], "характеристика линкора колонии")
+        self.assertIn("85960", summary)
+        self.assertIn("2 x Triple 150mm Cannon", summary)
+        self.assertIn("/wiki/Titan", summary)
+        self.assertEqual(vehicle_specification(card[1], "характеристика линкора колонии и как его построить?"), "")
+
+
+class VehicleSearchTest(IsolatedAsyncioTestCase):
+    async def test_routes_by_class_and_faction(self):
+        pipe = Pipe()
+        for question, faction, name in (
+            ("характеристика линкора колонии", "colonial", "Titan"),
+            ("характеристика линкора варденов", "warden", "Callahan"),
+        ):
+            card = {"vehicle_name": name}
+            pipe.vehicle_cards = AsyncMock(return_value=[card])
+            self.assertEqual(await pipe.resolve_vehicle(None, question, []), ("", card))
+            pipe.vehicle_cards.assert_awaited_once_with(
+                None, {"vehicle_class": "battleship", "vehicle_faction": faction}
+            )
+        self.assertEqual(vehicle_query("сравни все линкоры"), {})
+        self.assertEqual(vehicle_query("что такое емат"), {})
+
+    async def test_asks_only_when_multiple_models_fit_and_resolves_reply(self):
+        pipe = Pipe()
+        titan = {"vehicle_name": "Titan", "article_title": "Titan"}
+        callahan = {"vehicle_name": "Callahan", "article_title": "Callahan (Battleship)"}
+        pipe.vehicle_cards = AsyncMock(return_value=[callahan, titan])
+        question = "какие характеристики у линкора"
+        clarification, card = await pipe.resolve_vehicle(None, question, [])
+        self.assertIsNone(card)
+        self.assertIn("Callahan, Titan", clarification)
+        history = [{"role": "user", "content": question}, {"role": "assistant", "content": clarification}]
+        self.assertEqual(await pipe.resolve_vehicle(None, "про Titan", history), ("", titan))
+        self.assertEqual(await pipe.resolve_vehicle(None, "Callahan", history), ("", callahan))
+
+
+class DeployTest(TestCase):
+    @patch("deploy_foxhole_rag.json.load")
+    @patch("deploy_foxhole_rag.build_opener")
+    def test_updates_existing_pipe_and_checks_saved_code(self, build_opener, load):
+        current = {"id": "foxhole_rag", "type": "pipe", "name": "Foxhole RAG", "meta": {}, "content": "old"}
+        saved = {**current, "content": "new"}
+        load.side_effect = [current, saved, saved, saved]
+        open_request = build_opener.return_value.open = MagicMock()
+        update_function("http://localhost:3000", "foxhole_rag", "test-key", "new")
+        update_function("http://localhost:3000", "foxhole_rag", "test-key", "new")
+        requests = [call.args[0] for call in open_request.call_args_list]
+        self.assertEqual([request.get_method() for request in requests], ["GET", "POST", "GET", "GET"])
+        self.assertTrue(requests[1].full_url.endswith("/id/foxhole_rag/update"))
+        self.assertEqual(
+            json.loads(requests[1].data),
+            {"id": "foxhole_rag", "name": "Foxhole RAG", "meta": {}, "content": "new"},
+        )

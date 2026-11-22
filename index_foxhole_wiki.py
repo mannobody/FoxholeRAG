@@ -87,6 +87,7 @@ def vehicle_record(document, title):
         "vehicle_faction": faction.casefold(),
         "vehicle_stats": stats,
         "vehicle_armament": weapons,
+        "vehicle_variants": [name.strip() for name in fields.get("variants", "").split(",") if name.strip()],
         "text": ". ".join(summary) + ".",
     }
 

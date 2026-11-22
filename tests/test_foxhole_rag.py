@@ -5,7 +5,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from deploy_foxhole_rag import update_function
-from foxhole_rag_pipe import Pipe, vehicle_query, vehicle_specification
+from foxhole_rag_pipe import Pipe, vehicle_query, vehicle_specification, vehicle_variant_list
 from index_foxhole_wiki import wiki_chunks
 
 
@@ -46,8 +46,37 @@ class VehicleImportTest(TestCase):
         document = mwparserfromhell.parse(f"{{{{Vehicle Infobox|name={title}}}}}")
         self.assertEqual(vehicle_record(document, title)["vehicle_aliases"], ["85k-a", "85k-a “spatha”", "spatha"])
 
+    def test_collects_variants_from_infobox(self):
+        import mwparserfromhell
+
+        from index_foxhole_wiki import vehicle_record
+
+        document = mwparserfromhell.parse(
+            "{{Vehicle Infobox|name=Dunne Transport|variants=Dunne Leatherback 2a, Dunne Landrunner 12c}}"
+        )
+        card = vehicle_record(document, "Dunne Transport")
+        self.assertEqual(card["vehicle_variants"], ["Dunne Leatherback 2a", "Dunne Landrunner 12c"])
+
 
 class VehicleSearchTest(IsolatedAsyncioTestCase):
+    async def test_resolves_dunne_variant_requests_and_links_the_wiki(self):
+        pipe = Pipe()
+        card = {
+            "vehicle_name": "Dunne Transport",
+            "vehicle_variants": ["Dunne Leatherback 2a", "Dunne Landrunner 12c"],
+            "url": "https://foxhole.wiki.gg/wiki/Dunne_Transport",
+            "source": "foxhole_wiki",
+        }
+        for question in ("какие есть виды дюн", "какие модификации есть у грузовика Дюны", "variants of Dunne"):
+            pipe.vehicle_cards = AsyncMock(return_value=[card])
+            self.assertEqual(await pipe.resolve_vehicle(None, question, []), ("", card))
+            pipe.vehicle_cards.assert_awaited_once_with(None, {"article_title": "Dunne Transport"})
+            rendered = vehicle_variant_list(card, question)
+            self.assertIn("Dunne Leatherback 2a", rendered)
+            self.assertIn("Dunne Landrunner 12c", rendered)
+            self.assertIn(card["url"], rendered)
+            self.assertNotIn("Loadlugger", rendered)
+
     async def test_resolves_spatha_by_short_name_and_russian_forms(self):
         pipe = Pipe()
         card = {"vehicle_name": "85K-a “Spatha”"}

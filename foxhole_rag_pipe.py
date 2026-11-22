@@ -1,6 +1,6 @@
 """
 title: Foxhole RAG
-version: 1.3.4
+version: 1.3.5
 description: Поиск по архиву Foxhole и словарю с ответами локальной модели.
 """
 
@@ -77,7 +77,11 @@ VEHICLE_SPEC_REQUEST = re.compile(
     r"|^какие характеристики\s+|^(?:show(?: me)?\s+)?(?:specs|specifications)\s+"
     r"|^what are the (?:specs|specifications)\s+"
 )
-VEHICLE_SPEC_NAME_PREFIX = re.compile(r"^(?:(?:у|of|for|танка?|танку)\s+)+")
+VEHICLE_VARIANT_REQUEST = re.compile(
+    r"^(?:(?:какие(?: бывают| есть)?|перечисли|список)\s+)?(?:виды|варианты|разновидности|модификации)(?:\s+есть)?\s+"
+    r"|^(?:what are the |show me the |list the )?(?:variants|versions)\s+"
+)
+VEHICLE_NAME_PREFIX = re.compile(r"^(?:(?:у|of|for|танка?|танку|грузовика?|грузовику)\s+)+")
 # Model names cross-checked against Virulent's glossary (lines 93–114) and the Wiki.
 VEHICLE_SLANG = {
     "Silverhand - Mk. IV": ("сильверхэнд", "сильверхэнда", "silverhand", "svh"),
@@ -87,7 +91,7 @@ VEHICLE_SLANG = {
     "King Gallant Mk. II": ("утюг",),
     "HC-7 “Ballista”": ("балиста", "баллиста"),
     "Silverhand Chieftain - Mk. VI": ("чифтейн",),
-    "Dunne Transport": ("дюна",),
+    "Dunne Transport": ("дюна", "дюны", "дюн", "dunne"),
     "R-1 Hauler": ("хаулер",),
     "85K-a “Spatha”": ("спата", "спаты", "спате", "спату", "спатой", "спатою"),
 }
@@ -147,6 +151,22 @@ def vehicle_specification(vehicle, question):
     title, url = source_title(vehicle, "")
     heading = ("Источник", "Source")[language]
     return "\n".join([f"**{vehicle['vehicle_name']}** [1]", "", *details, "", f"**{heading}**", f"- [1] [{title}]({url})"])
+
+
+def vehicle_variant_list(vehicle, question):
+    variants = vehicle.get("vehicle_variants")
+    if not variants or not VEHICLE_VARIANT_REQUEST.match(question.casefold().strip()):
+        return ""
+    title, url = source_title(vehicle, "")
+    name = vehicle["vehicle_name"]
+    if re.search(r"[а-яё]", question.casefold()):
+        intro = f"В карточке **{name}** указаны следующие модификации [1]."
+        heading = "Источник"
+    else:
+        intro = f"The **{name}** infobox lists these variants [1]."
+        heading = "Source"
+    entries = [f"- {variant}" for variant in variants]
+    return "\n".join([intro, "", *entries, "", f"**{heading}**", f"- [1] [{title}]({url})"])
 
 
 def resolve_callahan(question, history):
@@ -298,21 +318,22 @@ class Pipe:
                     if choice in (card["vehicle_name"].casefold(), card["article_title"].casefold()):
                         return "", card
 
-        if not filters:
-            normalized = question.casefold().strip()
-            spec = VEHICLE_SPEC_REQUEST.match(normalized)
-            if spec:
-                name = VEHICLE_SPEC_NAME_PREFIX.sub("", normalized[spec.end():]).strip(" .!?«»\"")
-                if name:
-                    title = VEHICLE_SLANG_TITLES.get(name.translate(VEHICLE_SLANG_CHARS))
-                    lookup = {"article_title": title} if title else {"vehicle_aliases": name}
-                    cards = await self.vehicle_cards(session, lookup)
-                    if not cards:
-                        cards = await self.vehicle_cards(session, {"vehicle_name_key": name})
-                    return "", cards[0] if len(cards) == 1 else None
+        normalized = question.casefold().strip()
+        variant_request = VEHICLE_VARIANT_REQUEST.match(normalized)
+        name_request = variant_request or (VEHICLE_SPEC_REQUEST.match(normalized) if not filters else None)
+        if name_request:
+            name = VEHICLE_NAME_PREFIX.sub("", normalized[name_request.end():]).strip(" .!?«»\"")
+            if name:
+                title = VEHICLE_SLANG_TITLES.get(name.translate(VEHICLE_SLANG_CHARS))
+                lookup = {"article_title": title} if title else {"vehicle_aliases": name}
+                cards = await self.vehicle_cards(session, lookup)
+                if not cards:
+                    cards = await self.vehicle_cards(session, {"vehicle_name_key": name})
+                if len(cards) == 1:
+                    return "", cards[0]
+        if not filters or variant_request:
             return "", None
         cards = await self.vehicle_cards(session, filters)
-        normalized = question.casefold()
         faction = filters.get("vehicle_faction")
         if not cards and faction and VEHICLE_SPEC_REQUEST.match(normalized.strip()):
             class_cards = await self.vehicle_cards(session, {"vehicle_class": filters["vehicle_class"]})
@@ -457,6 +478,10 @@ class Pipe:
                         yield clarification
                         return
                 if vehicle:
+                    variants = vehicle_variant_list(vehicle, question)
+                    if variants:
+                        yield variants
+                        return
                     specification_question = question
                     if not VEHICLE_SPEC_REQUEST.match(question.casefold().strip()) and len(history) >= 2:
                         if history[-1]["content"].startswith(tuple(VEHICLE_CLARIFICATION.values())):

@@ -1,6 +1,6 @@
 """
 title: Foxhole RAG
-version: 1.3.1
+version: 1.3.2
 description: Поиск по архиву Foxhole и словарю с ответами локальной модели.
 """
 
@@ -77,7 +77,25 @@ VEHICLE_SPEC_REQUEST = re.compile(
     r"|^what are the (?:specs|specifications)\s+"
 )
 VEHICLE_SPEC_NAME_PREFIX = re.compile(r"^(?:(?:у|of|for|танка?|танку)\s+)+")
-SPATHA_NAME = re.compile(r"спат(?:а|ы|е|у|ой|ою)")
+# Model names cross-checked against Virulent's glossary (lines 93–114) and the Wiki.
+VEHICLE_SLANG = {
+    "Silverhand - Mk. IV": ("сильверхэнд", "сильверхэнда", "silverhand", "svh"),
+    "85K-b “Falchion”": ("мпт", "mpt", "фальшион"),
+    "Noble Widow MK. XIV": ("вдова", "widow", "htd"),
+    "King Spire Mk. I": ("чайник",),
+    "King Gallant Mk. II": ("утюг",),
+    "HC-7 “Ballista”": ("балиста", "баллиста"),
+    "Silverhand Chieftain - Mk. VI": ("чифтейн",),
+    "Dunne Transport": ("дюна",),
+    "R-1 Hauler": ("хаулер",),
+    "85K-a “Spatha”": ("спата", "спаты", "спате", "спату", "спатой", "спатою"),
+}
+VEHICLE_SLANG_CHARS = str.maketrans({"ь": None, "э": "е", "ё": "е"})
+VEHICLE_SLANG_TITLES = {
+    name.translate(VEHICLE_SLANG_CHARS): title
+    for title, names in VEHICLE_SLANG.items()
+    for name in names
+}
 VEHICLE_SPEC_FIELDS = {
     "vehicle_hp": ("Прочность (HP)", "Health (HP)"),
     "armour_hp": ("Броня (HP)", "Armour (HP)"),
@@ -283,10 +301,10 @@ class Pipe:
             spec = VEHICLE_SPEC_REQUEST.match(normalized)
             if spec:
                 name = VEHICLE_SPEC_NAME_PREFIX.sub("", normalized[spec.end():]).strip(" .!?«»\"")
-                if SPATHA_NAME.fullmatch(name):
-                    name = "spatha"
                 if name:
-                    cards = await self.vehicle_cards(session, {"vehicle_aliases": name})
+                    title = VEHICLE_SLANG_TITLES.get(name.translate(VEHICLE_SLANG_CHARS))
+                    lookup = {"article_title": title} if title else {"vehicle_aliases": name}
+                    cards = await self.vehicle_cards(session, lookup)
                     if not cards:
                         cards = await self.vehicle_cards(session, {"vehicle_name_key": name})
                     return "", cards[0] if len(cards) == 1 else None

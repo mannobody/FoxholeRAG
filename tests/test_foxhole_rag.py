@@ -51,10 +51,28 @@ class VehicleSearchTest(IsolatedAsyncioTestCase):
     async def test_resolves_spatha_by_short_name_and_russian_forms(self):
         pipe = Pipe()
         card = {"vehicle_name": "85K-a “Spatha”"}
-        for question in ("характеристики спаты", "ТТХ танка Спаты", "характеристики Spatha"):
+        for question, lookup in (
+            ("характеристики спаты", {"article_title": "85K-a “Spatha”"}),
+            ("ТТХ танка Спаты", {"article_title": "85K-a “Spatha”"}),
+            ("характеристики Spatha", {"vehicle_aliases": "spatha"}),
+        ):
             pipe.vehicle_cards = AsyncMock(return_value=[card])
             self.assertEqual(await pipe.resolve_vehicle(None, question, []), ("", card))
-            pipe.vehicle_cards.assert_awaited_once_with(None, {"vehicle_aliases": "spatha"})
+            pipe.vehicle_cards.assert_awaited_once_with(None, lookup)
+
+    async def test_resolves_glossary_aliases_without_merging_distinct_models(self):
+        pipe = Pipe()
+        for question, title in (
+            ("характеристики силверхенд", "Silverhand - Mk. IV"),
+            ("характеристики Сильвэрхэнд", "Silverhand - Mk. IV"),
+            ("характеристики Сильверхэнда", "Silverhand - Mk. IV"),
+            ("характеристики Чифтейн", "Silverhand Chieftain - Mk. VI"),
+            ("характеристики Балиста", "HC-7 “Ballista”"),
+        ):
+            card = {"vehicle_name": title}
+            pipe.vehicle_cards = AsyncMock(return_value=[card])
+            self.assertEqual(await pipe.resolve_vehicle(None, question, []), ("", card))
+            pipe.vehicle_cards.assert_awaited_once_with(None, {"article_title": title})
 
     async def test_routes_by_class_and_faction(self):
         pipe = Pipe()

@@ -44,6 +44,9 @@ VEHICLE_CLARIFICATION = {
     "ru": "Какую модель ты имеешь в виду?",
     "en": "Which model do you mean?",
 }
+ROCKET_DESCRIPTOR = r"ракетн\w*|rocket"
+ROCKET_TANKETTE = re.compile(rf"\b(?:{ROCKET_DESCRIPTOR})\s+(?:{VEHICLE_CLASSES['tankette']})\b")
+ROCKET_MODEL_NAME = re.compile(r"\brocket\b", re.IGNORECASE)
 VEHICLE_SPEC_REQUEST = re.compile(
     r"^(?:(?:дай|напиши|покажи)\s+)?(?:характеристик[аи]|ттх)\s+"
     r"|^какие характеристики\s+|^(?:show(?: me)?\s+)?(?:specs|specifications)\s+"
@@ -121,7 +124,13 @@ def resolve_callahan(question, history):
     return CALLAHAN_CLARIFICATION[language], ()
 
 
+def rocket_tankette(cards):
+    rockets = [card for card in cards if ROCKET_MODEL_NAME.search(card["vehicle_name"])]
+    return rockets[0] if len(rockets) == 1 else None
+
+
 async def find_vehicle(session, question, history, vehicle_cards):
+    normalized = question.casefold().strip()
     filters = vehicle_query(question)
     pending = (
         len(history) >= 2
@@ -130,15 +139,24 @@ async def find_vehicle(session, question, history, vehicle_cards):
         and history[-1]["content"].startswith(tuple(VEHICLE_CLARIFICATION.values()))
     )
     if not filters and pending:
-        choice = re.sub(r"^(?:(?:про|о|об|the|about)\s+)+", "", question.casefold()).strip(" .!?«»\"")
+        choice = re.sub(r"^(?:(?:про|о|об|the|about)\s+)+", "", normalized).strip(" .!?«»\"")
         previous_filters = vehicle_query(history[-2]["content"])
         if previous_filters and choice:
             cards = await vehicle_cards(session, previous_filters)
-            for card in cards:
-                if choice in (card["vehicle_name"].casefold(), card["article_title"].casefold()):
-                    return "", card
+            named = [
+                card for card in cards
+                if choice in (
+                    card["vehicle_name"].casefold(), card["article_title"].casefold(),
+                    *card.get("vehicle_aliases", ()),
+                )
+            ]
+            if len(named) == 1:
+                return "", named[0]
+            if previous_filters["vehicle_class"] == "tankette" and re.fullmatch(ROCKET_DESCRIPTOR, choice):
+                rocket = rocket_tankette(cards)
+                if rocket:
+                    return "", rocket
 
-    normalized = question.casefold().strip()
     variant_request = VEHICLE_VARIANT_REQUEST.match(normalized)
     name_request = variant_request or (VEHICLE_SPEC_REQUEST.match(normalized) if not filters else None)
     if name_request:
@@ -180,6 +198,10 @@ async def find_vehicle(session, question, history, vehicle_cards):
     ]
     if len(named) == 1:
         return "", named[0]
+    if filters["vehicle_class"] == "tankette" and ROCKET_TANKETTE.search(normalized):
+        rocket = rocket_tankette(cards)
+        if rocket:
+            return "", rocket
     if len(cards) == 1:
         return "", cards[0]
     if 1 < len(cards) <= 10:

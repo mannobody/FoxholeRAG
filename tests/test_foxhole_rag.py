@@ -156,6 +156,43 @@ class VehicleSearchTest(IsolatedAsyncioTestCase):
         self.assertEqual(await pipe.resolve_vehicle(None, "про Titan", history), ("", titan))
         self.assertEqual(await pipe.resolve_vehicle(None, "Callahan", history), ("", callahan))
 
+    async def test_rocket_tankette_followup_limits_retrieval_to_the_selected_article(self):
+        pipe = Pipe()
+        actaeon = {"vehicle_name": "T12 “Actaeon” Tankette", "article_title": "T12 “Actaeon” Tankette"}
+        deioneus = {
+            "vehicle_name": "T13 “Deioneus” Rocket Battery",
+            "article_title": "T13 “Deioneus” Rocket Battery",
+            "vehicle_aliases": ["t13", "deioneus", "rocket tankette"],
+            "vehicle_faction": "colonial",
+            "vehicle_class": "tankette",
+            "url": "https://foxhole.wiki.gg/wiki/T13_%E2%80%9CDeioneus%E2%80%9D_Rocket_Battery",
+            "source": "foxhole_wiki",
+            "text": "T13 “Deioneus” Rocket Battery. Class: Tankette.",
+        }
+        pipe.vehicle_cards = AsyncMock(return_value=[actaeon, deioneus])
+        history = [{"role": "user", "content": "расскажи про танкетки"}]
+        clarification = await pipe.pipe({"messages": history})
+        self.assertIn(deioneus["vehicle_name"], clarification)
+        history.append({"role": "assistant", "content": clarification})
+        for choice in ("ракетную", "про ракетную!", "rocket", "T13", "Deioneus", "ракетную танкетку"):
+            with self.subTest(choice=choice):
+                self.assertEqual(await pipe.resolve_vehicle(None, choice, history), ("", deioneus))
+        self.assertEqual(await pipe.resolve_vehicle(None, "ракетную платформу", history), ("", None))
+        self.assertEqual(await pipe.resolve_vehicle(None, "ракетную", []), ("", None))
+
+        pipe.wiki_sources = AsyncMock(return_value=[])
+        pipe.post = AsyncMock(side_effect=[
+            {"embeddings": [[0.1]]},
+            {"message": {"content": "T13 “Deioneus” Rocket Battery [1]."}},
+        ])
+        history.append({"role": "user", "content": "ракетную"})
+        answer = await pipe.pipe({"messages": history})
+        self.assertIn(deioneus["url"], answer)
+        self.assertEqual([call.args[1] for call in pipe.post.await_args_list], ["Ollama", "Ollama"])
+        self.assertEqual(pipe.wiki_sources.await_args.args[1]["filter"]["must"], [
+            {"key": "url", "match": {"value": deioneus["url"]}},
+        ])
+
 
 class ThinkingTest(IsolatedAsyncioTestCase):
     async def test_thinking_is_optional_and_only_final_answer_is_returned(self):

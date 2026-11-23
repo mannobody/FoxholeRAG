@@ -36,13 +36,37 @@ python3 index_foxhole_wiki.py data/wiki_seed.jsonl
 python3 index_foxhole_wiki.py --vehicles-only data/raw/foxhole_wiki_2026-11-22T151031Z.xml.gz
 ```
 
+### Выгрузка и обновление Foxhole Wiki
+
+Установи `mwparserfromhell` в окружение Python один раз. Он нужен для структурированных карточек техники.
+
+```sh
+python3 -m pip install mwparserfromhell
+python3 sync_foxhole_wiki.py --page 'Dunne Transport'
+python3 sync_foxhole_wiki.py --index
+```
+
+Первая команда с `--page` выводит JSONL одной статьи в stdout. Полный запуск сохраняет текущие текстовые ревизии публичных страниц всех пространств имён в `data/raw/foxhole_wiki.sqlite3`. Для статей основного пространства имён он также сохраняет HTML из MediaWiki и формирует `data/raw/foxhole_wiki_rendered.jsonl` с путями разделов, включая скрытые, вложенные и подгружаемые вкладки. Архив содержит описание и разметку страниц файлов. Бинарные вложения и история ревизий в эту выгрузку не входят.
+
+Для обновления запусти ту же команду. Скрипт сверяет каталог и ID ревизий, включая переименования и удаления, и заново рендерит статьи с изменившимися зависимостями, которые указал MediaWiki. Работа возобновляется из SQLite после прерывания. Для источников данных, которые MediaWiki не указал как зависимости, например динамических запросов Cargo, периодически запускай `python3 sync_foxhole_wiki.py --refresh --index`.
+
+`--index` обновляет коллекцию `foxhole_wiki_qwen3_06b` через Qdrant и Ollama. Команда без этого флага выгружает архив и JSONL. `--index-only` обновляет Qdrant из уже сохранённого архива. Адреса сервисов можно задать флагами `--qdrant` и `--ollama`.
+
 ### CI и обновление Pipe в Open WebUI
 
 [Workflow GitHub Actions](.github/workflows/foxhole-rag.yml) проверяет код и запускает тесты на push и pull request. Деплой выполняется после успешных проверок в основной ветке. Он обновляет код существующей функции по её ID через [API Open WebUI](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/routers/functions.py), сохраняя имя и настройки функции. Qdrant и Ollama используются отдельно на сервере.
 
 Для деплоя зарегистрируй доверенный runner с меткой `foxhole-open-webui` на машине, которая видит Open WebUI. В приватном репозитории GitHub задай переменную `OPEN_WEBUI_FUNCTION_ID=foxhole_rag` и секрет Actions `OPEN_WEBUI_API_KEY` с ключом администратора. Переменная `OPEN_WEBUI_URL` нужна, если адрес на runner отличается от `http://127.0.0.1:3000`. Если в Open WebUI включено ограничение маршрутов для API-ключей, добавь путь `/api/v1/functions/id/foxhole_rag`. [Настройки API-ключей Open WebUI](https://docs.openwebui.com/features/authentication-access/api-keys/)
 
-При заданных переменных `python3 deploy_foxhole_rag.py --dry-run` проверяет доступ к конкретной функции и сравнивает её код с локальным. Команда без `--dry-run` применяет обновление и повторно читает код через API.
+`foxhole_rag_pipe.py` — точка входа. В пакете `foxhole_rag` отдельно лежат маршрутизация вопросов (`routing.py`), поиск (`retrieval.py`), ответы из карточек (`rendering.py`) и оформление источников (`sources.py`). Скрипт деплоя собирает их в один файл для Open WebUI.
+
+Для ручного импорта собери файл и загрузи его как Pipe в Open WebUI.
+
+```sh
+python3 deploy_foxhole_rag.py --build > /tmp/foxhole_rag_open_webui.py
+```
+
+При заданных переменных `python3 deploy_foxhole_rag.py --dry-run` проверяет доступ к конкретной функции и сравнивает её код с результатом локальной сборки. Команда без аргументов применяет обновление и повторно читает код через API.
 
 ## План разработки
 

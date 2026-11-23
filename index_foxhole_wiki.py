@@ -135,12 +135,30 @@ def export_records(path, vehicles_only=False):
 
 
 def wiki_chunks(path, vehicles_only=False):
-    is_notes = path.suffix == ".jsonl"
-    if is_notes:
+    if path.suffix == ".jsonl":
         with path.open(encoding="utf-8") as file:
-            records = [json.loads(line) for line in file if line.strip()]
+            yield from record_chunks((json.loads(line) for line in file if line.strip()), "notes")
     else:
-        records = export_records(path, vehicles_only)
+        yield from record_chunks(export_records(path, vehicles_only), "xml")
+
+
+def section_chunks(text, combine):
+    current = ""
+    for paragraph in re.split(r"\n\s*\n", text):
+        lines = textwrap.wrap(" ".join(paragraph.split()), width=720)
+        for line in lines:
+            if not combine:
+                yield line
+                continue
+            if current and len(current) + len(line) + 1 > 720:
+                yield current
+                current = ""
+            current = f"{current}\n{line}" if current else line
+    if current:
+        yield current
+
+
+def record_chunks(records, origin):
     offsets = {}
     for record in records:
         url = record["url"]
@@ -150,19 +168,14 @@ def wiki_chunks(path, vehicles_only=False):
         if record.get("record_type") == "vehicle_infobox":
             yield str(uuid.uuid5(uuid.NAMESPACE_URL, f"{url}#vehicle-infobox")), record
             continue
-        paragraphs = re.split(r"\n\s*\n", record["text"])
-        for paragraph in paragraphs:
-            for chunk in textwrap.wrap(" ".join(paragraph.split()), width=720):
-                offset = offsets.get(url, 0)
-                offsets[url] = offset + 1
-                point_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{url}#{'notes' if is_notes else 'xml'}:{offset}")
-                yield str(point_id), {
-                    **record,
-                    "text": chunk,
-                }
+        for chunk in section_chunks(record["text"], origin == "mediawiki_html"):
+            offset = offsets.get(url, 0)
+            offsets[url] = offset + 1
+            point_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{url}#{origin}:{offset}")
+            yield str(point_id), {**record, "text": chunk}
 
 
-def index_wiki(path, qdrant, ollama, vehicles_only=False):
+def wiki_collection(qdrant):
     collection = f"{qdrant.rstrip('/')}/collections/{COLLECTION}"
     try:
         json_request(collection)
@@ -171,7 +184,11 @@ def index_wiki(path, qdrant, ollama, vehicles_only=False):
             raise
         json_request(collection, {"vectors": {"size": 1024, "distance": "Cosine"}}, "PUT")
 
-    points = iter(wiki_chunks(path, vehicles_only))
+    return collection
+
+
+def upsert_chunks(points, collection, ollama):
+    points = iter(points)
     count = 0
     while batch := list(islice(points, 32)):
         result = json_request(
@@ -184,6 +201,11 @@ def index_wiki(path, qdrant, ollama, vehicles_only=False):
         ]
         json_request(f"{collection}/points?wait=true", {"points": payload}, "PUT")
         count += len(batch)
+    return count
+
+
+def index_wiki(path, qdrant, ollama, vehicles_only=False):
+    count = upsert_chunks(wiki_chunks(path, vehicles_only), wiki_collection(qdrant), ollama)
     if not count:
         raise ValueError(f"В {path} нет текстовых фрагментов Foxhole Wiki")
     return count

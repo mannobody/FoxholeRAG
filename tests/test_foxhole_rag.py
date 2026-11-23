@@ -1,10 +1,13 @@
 import json
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from deploy_foxhole_rag import update_function
+from deploy_foxhole_rag import build_pipe_source, update_function
 from foxhole_rag_pipe import Pipe, vehicle_query, vehicle_specification, vehicle_variant_list
 from index_foxhole_wiki import wiki_chunks
 
@@ -173,6 +176,40 @@ class ThinkingTest(IsolatedAsyncioTestCase):
 
 
 class DeployTest(TestCase):
+    def test_bundled_pipe_runs_without_the_project_package(self):
+        source = build_pipe_source()
+        self.assertTrue(source.startswith('"""\ntitle: Foxhole RAG\n'))
+        smoke = dedent("""
+            import asyncio
+            import runpy
+            import sys
+            from unittest.mock import AsyncMock
+
+            pipe = runpy.run_path(sys.argv[1])["Pipe"]()
+            pipe.vehicle_cards = AsyncMock(return_value=[{
+                "source": "foxhole_wiki",
+                "title": "85K-a Spatha — Vehicle Infobox",
+                "url": "https://foxhole.wiki.gg/wiki/Spatha",
+                "vehicle_name": "Spatha",
+                "vehicle_stats": {"vehicle_hp": "3000"},
+            }])
+            reply = asyncio.run(pipe.pipe({"messages": [{"role": "user", "content": "ТТХ Спаты"}]}))
+            assert "**Spatha** [1]" in reply and "3000" in reply, reply
+            assert "https://foxhole.wiki.gg/wiki/Spatha" in reply, reply
+            assert "foxhole_rag" not in sys.modules
+        """)
+        with TemporaryDirectory() as folder:
+            bundle = Path(folder) / "foxhole_rag_bundle.py"
+            bundle.write_text(source, encoding="utf-8")
+            run = subprocess.run(
+                [sys.executable, "-I", "-c", smoke, str(bundle)],
+                cwd=folder,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
     @patch("deploy_foxhole_rag.json.load")
     @patch("deploy_foxhole_rag.build_opener")
     def test_updates_existing_pipe_and_checks_saved_code(self, build_opener, load):

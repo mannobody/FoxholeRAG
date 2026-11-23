@@ -1,6 +1,7 @@
 """Update the existing Foxhole RAG function through the Open WebUI API."""
 
 import argparse
+import ast
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,44 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
-PIPE = Path(__file__).with_name("foxhole_rag_pipe.py")
+PIPE_MODULES = (
+    "foxhole_rag/sources.py",
+    "foxhole_rag/routing.py",
+    "foxhole_rag/rendering.py",
+    "foxhole_rag/retrieval.py",
+    "foxhole_rag_pipe.py",
+)
+
+
+def build_pipe_source():
+    """Bundle the modules in dependency order for Open WebUI's single-file loader."""
+    root = Path(__file__).parent
+    metadata = ""
+    imports = {}
+    bodies = []
+    for filename in PIPE_MODULES:
+        path = root / filename
+        source = path.read_text(encoding="utf-8")
+        module = ast.parse(source, filename=str(path))
+        lines = source.splitlines()
+        if ast.get_docstring(module, clean=False) is not None:
+            docstring = module.body[0]
+            if filename == PIPE_MODULES[-1]:
+                metadata = ast.get_source_segment(source, docstring)
+            start, end = docstring.lineno - 1, docstring.end_lineno
+            lines[start:end] = [""] * (end - start)
+        for node in module.body:
+            if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+            start, end = node.lineno - 1, node.end_lineno
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("foxhole_rag."):
+                if any(name.asname or name.name == "*" for name in node.names):
+                    raise ValueError(f"Use explicit, unaliased local imports in {filename}.")
+            else:
+                imports["\n".join(lines[start:end])] = None
+            lines[start:end] = [""] * (end - start)
+        bodies.append("\n".join(lines).strip())
+    return "\n\n\n".join([metadata + "\n\n" + "\n".join(imports), *bodies]) + "\n"
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -53,15 +91,20 @@ def update_function(base_url, function_id, key, content, dry_run=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dry-run", action="store_true", help="Check access and compare code without updating")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--dry-run", action="store_true", help="Check access and compare code without updating")
+    options.add_argument("--build", action="store_true", help="Print the standalone Open WebUI Pipe")
     args = parser.parse_args()
+    content = build_pipe_source()
+    compile(content, PIPE_MODULES[-1], "exec")
+    if args.build:
+        print(content, end="")
+        return
     key = os.environ.get("OPEN_WEBUI_API_KEY")
     if not key:
         parser.exit(1, "Нужен ключ администратора Open WebUI в OPEN_WEBUI_API_KEY.\n")
     base_url = os.environ.get("OPEN_WEBUI_URL") or "http://127.0.0.1:3000"
     function_id = os.environ.get("OPEN_WEBUI_FUNCTION_ID") or "foxhole_rag"
-    content = PIPE.read_text(encoding="utf-8")
-    compile(content, str(PIPE), "exec")
     try:
         print(update_function(base_url, function_id, key, content, args.dry_run))
     except HTTPError as error:

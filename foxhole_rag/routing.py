@@ -1,5 +1,7 @@
 """Recognize named entities and route vehicle questions to Wiki cards."""
 
+import asyncio
+from itertools import product
 import re
 
 from foxhole_rag.sources import source_title
@@ -76,6 +78,73 @@ VEHICLE_SLANG_TITLES = {
     for title, names in VEHICLE_SLANG.items()
     for name in names
 }
+VEHICLE_LOCAL_ALIASES = {
+    "каллахан": "callahan",
+    "титан": "titan",
+}
+RUSSIAN_NAME_ENDINGS = re.compile(r"(?:ом|а|у|е)$")
+COMPARISON_PATTERNS = tuple(map(re.compile, (
+    r"чем (.+?) отлича(?:ется|ются) от (.+)",
+    r"чем отлича(?:ется|ются) (.+?) от (.+)",
+    r"(?:(?:в ч[её]м|какая) разница между|сравни(?:те)?|сравнение) (.+?) (?:и|с|со) (.+)",
+    r"(?:(?:what(?:'s| is) the )?difference between|compare) (.+?) (?:and|with|to|against) (.+)",
+    r"how (?:does|do) (.+?) differ from (.+)",
+    r"(?:(?:compare|сравни(?:те)?) )?(.+?) (?:vs\.?|versus|против) (.+)",
+)))
+NAME_PAIR = re.compile(r"(.+?) (?:и|and|/) (.+)")
+VEHICLE_CLASS_PREFIX = re.compile(
+    r"^(?:the\s+)?(?P<type>" + "|".join(VEHICLE_CLASSES.values()) + r")\s+"
+)
+
+
+def comparison_operands(question):
+    normalized = " ".join(question.casefold().split()).rstrip(".?!")
+    for pattern in COMPARISON_PATTERNS:
+        match = pattern.fullmatch(normalized)
+        if match:
+            return match.groups(), True
+    names = NAME_PAIR.fullmatch(normalized)
+    return (names.groups() if names else ()), False
+
+
+def unquote_name(name):
+    name = name.strip()
+    if name.startswith(("«", "“", '"')) and name.endswith(("»", "”", '"')):
+        return name[1:-1].strip()
+    return name
+
+
+async def comparison_candidates(session, operand, vehicle_cards):
+    operand = unquote_name(operand)
+    prefix = VEHICLE_CLASS_PREFIX.match(operand)
+    name = operand[prefix.end():] if prefix else operand.removeprefix("the ")
+    name = unquote_name(name)
+    title = VEHICLE_SLANG_TITLES.get(name.translate(VEHICLE_SLANG_CHARS))
+    alias = VEHICLE_LOCAL_ALIASES.get(name) or VEHICLE_LOCAL_ALIASES.get(RUSSIAN_NAME_ENDINGS.sub("", name), name)
+    filters = {"article_title": title} if title else {"vehicle_aliases": alias}
+    if prefix:
+        filters.update(vehicle_query(prefix["type"]))
+    return await vehicle_cards(session, filters)
+
+
+async def resolve_vehicle_comparison(session, operands, vehicle_cards):
+    left, right = await asyncio.gather(*(comparison_candidates(session, operand, vehicle_cards) for operand in operands))
+    pairs = [(a, b) for a, b in product(left, right) if a["article_title"] != b["article_title"]]
+    if len(pairs) == 1:
+        return "", pairs[0]
+    if not pairs:
+        return "", ()
+    same_class = [(a, b) for a, b in pairs if a["vehicle_class"] and a["vehicle_class"] == b["vehicle_class"]]
+    if len(same_class) == 1:
+        return "", same_class[0]
+
+    ru = bool(re.search(r"[а-яё]", " ".join(operands)))
+    options = same_class or pairs
+    if len(options) > 4:
+        return ("Укажи полные названия двух моделей." if ru else "Please specify both full model names."), ()
+    labels = [f"{a['article_title']} / {b['article_title']}" for a, b in options]
+    prompt = "Какие модели сравнить? Укажи оба названия." if ru else "Which models should I compare? Give both names."
+    return prompt + "\n" + "\n".join(f"- {label}" for label in labels), ()
 
 
 def vehicle_query(question):

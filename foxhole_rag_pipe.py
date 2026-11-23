@@ -16,8 +16,10 @@ from foxhole_rag.routing import (
     VEHICLE_CLARIFICATION,
     VEHICLE_SPEC_REQUEST,
     WIKI_QUERY_HINTS,
+    comparison_operands,
     find_vehicle,
     resolve_callahan,
+    resolve_vehicle_comparison,
     vehicle_query,
 )
 from foxhole_rag.sources import render_references, source_title
@@ -113,15 +115,21 @@ class Pipe(RetrievalMixin):
                 question = messages[last_user]["content"]
                 wiki_titles = ()
                 vehicle = None
+                comparison = ()
                 if self.valves.WIKI_COLLECTION:
-                    clarification, vehicle = await self.resolve_vehicle(session, question, history)
-                    if not (clarification or vehicle):
-                        clarification, wiki_titles = resolve_callahan(question, history)
-                        if wiki_titles == CALLAHAN_BATTLESHIP_TITLES:
-                            cards = await self.vehicle_cards(
-                                session, {"vehicle_class": "battleship", "vehicle_aliases": "callahan"}
-                            )
-                            vehicle = cards[0] if cards else None
+                    clarification = ""
+                    operands, explicit_comparison = comparison_operands(question)
+                    if operands:
+                        clarification, comparison = await resolve_vehicle_comparison(session, operands, self.vehicle_cards)
+                    if not (clarification or comparison or explicit_comparison):
+                        clarification, vehicle = await self.resolve_vehicle(session, question, history)
+                        if not (clarification or vehicle):
+                            clarification, wiki_titles = resolve_callahan(question, history)
+                            if wiki_titles == CALLAHAN_BATTLESHIP_TITLES:
+                                cards = await self.vehicle_cards(
+                                    session, {"vehicle_class": "battleship", "vehicle_aliases": "callahan"}
+                                )
+                                vehicle = cards[0] if cards else None
                     if clarification:
                         yield clarification
                         return
@@ -142,12 +150,15 @@ class Pipe(RetrievalMixin):
                     message["content"][-400:] for message in history if message["role"] == "user"
                 ][-2:]
                 query = "\n".join([question[-2500:], *previous_questions])
-                if vehicle:
+                if comparison:
+                    subjects = " и ".join(card["article_title"] for card in comparison)
+                    query = f"{subjects}\n{query}"
+                elif vehicle:
                     query = f"{vehicle['article_title']} {vehicle['vehicle_faction']} {vehicle['vehicle_class']}\n{query}"
                 elif wiki_titles:
                     hint = WIKI_QUERY_HINTS.get(wiki_titles[0], wiki_titles[0])
                     query = f"{hint}\n{query}"
-                sources = await self.retrieve(session, query, wiki_titles, vehicle)
+                sources = await self.retrieve(session, query, wiki_titles, vehicle, comparison=comparison)
                 if not sources:
                     yield "В базе Foxhole не нашлось материалов по этому вопросу."
                     return
@@ -160,7 +171,14 @@ class Pipe(RetrievalMixin):
                     for i, source in enumerate(sources, 1)
                 ]
                 prompt = SYSTEM_PROMPT
-                if vehicle or wiki_titles:
+                if comparison:
+                    prompt += (
+                        f"\nПользователь указал два объекта с заголовками Wiki {subjects}."
+                        " Укажи оригинальные имена и классы моделей. Бери характеристики из обеих карточек [1] и [2]."
+                        " Числа и калибры записывай цифрами, сохраняя точные значения и единицы измерения из карточек."
+                        " Если значения параметра совпадают, укажи, что он одинаков у обеих моделей."
+                    )
+                elif vehicle or wiki_titles:
                     subject = vehicle["article_title"] if vehicle else wiki_titles[0]
                     prompt += (
                         "\nОбъект вопроса указан заголовком " + subject

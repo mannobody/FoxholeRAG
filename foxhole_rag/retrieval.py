@@ -38,7 +38,14 @@ class RetrievalMixin:
         canonical_cards = (card for card in cards if card["article_title"].casefold() not in redirect_titles)
         return sorted(canonical_cards, key=lambda card: card["vehicle_name"].casefold())
 
-    async def retrieve(self, session, query, wiki_titles=(), vehicle=None):
+    async def vehicle_wiki_sources(self, session, query_data, vehicle):
+        query_data = {**query_data, "filter": {
+            "must": [{"key": "url", "match": {"value": vehicle["url"]}}],
+            "must_not": [{"key": "record_type", "match": {"value": "vehicle_infobox"}}],
+        }}
+        return await self.wiki_sources(session, query_data, preferred_title=vehicle["article_title"])
+
+    async def retrieve(self, session, query, wiki_titles=(), vehicle=None, *, comparison=()):
         ollama = self.valves.OLLAMA_URL.rstrip("/")
         collection = self.valves.COLLECTION
         points_url = f"{self.valves.QDRANT_URL.rstrip('/')}/collections/{collection}/points"
@@ -49,12 +56,13 @@ class RetrievalMixin:
             {"model": self.valves.EMBEDDING_MODEL, "input": query},
         )
         query_data = {"query": embedded["embeddings"][0], "limit": self.valves.TOP_K, "with_payload": True}
+        if comparison:
+            articles = await asyncio.gather(*(
+                self.vehicle_wiki_sources(session, query_data, card) for card in comparison
+            ))
+            return [*comparison, *(source for article in articles for source in article)]
         if vehicle:
-            query_data["filter"] = {
-                "must": [{"key": "url", "match": {"value": vehicle["url"]}}],
-                "must_not": [{"key": "record_type", "match": {"value": "vehicle_infobox"}}],
-            }
-            return [vehicle, *await self.wiki_sources(session, query_data, preferred_title=vehicle["article_title"])]
+            return [vehicle, *await self.vehicle_wiki_sources(session, query_data, vehicle)]
         if wiki_titles:
             title_match = {"any": list(wiki_titles)}
             query_data["filter"] = {"should": [

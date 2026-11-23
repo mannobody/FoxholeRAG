@@ -224,6 +224,65 @@ class VehicleSearchTest(IsolatedAsyncioTestCase):
         ])
 
 
+class VehicleComparisonTest(IsolatedAsyncioTestCase):
+    async def test_routes_named_comparisons_to_both_articles(self):
+        pipe = Pipe()
+        cards = {
+            alias: {
+                "vehicle_name": title, "article_title": title, "vehicle_class": kind,
+                "url": f"https://foxhole.wiki.gg/wiki/{title}",
+                "source": "foxhole_wiki", "text": f"{title}. Class: {kind}.",
+            }
+            for alias, title, kind in (
+                ("callahan", "Callahan", "battleship"), ("titan", "Titan", "battleship"),
+                ("conqueror", "Conqueror", "destroyer"),
+            )
+        }
+
+        async def lookup(session, filters):
+            card = cards.get(filters["vehicle_aliases"])
+            return [card] if card and filters.get("vehicle_class", card["vehicle_class"]) == card["vehicle_class"] else []
+
+        pipe.vehicle_cards = AsyncMock(side_effect=lookup)
+        for question, second in (
+            ("чем каллахан отличается от титана", "Titan"),
+            ("Каллахан и Титан", "Titan"),
+            ("Compare Callahan vs. Titan", "Titan"),
+            ("сравни линкор Каллахан с эсминцем Conqueror", "Conqueror"),
+        ):
+            with self.subTest(question=question):
+                pipe.wiki_sources = AsyncMock(return_value=[])
+                pipe.post = AsyncMock(side_effect=[
+                    {"embeddings": [[0.1]]}, {"message": {"content": f"Callahan [1] / {second} [2]."}},
+                ])
+                answer = await pipe.pipe({"messages": [{"role": "user", "content": question}]})
+                titles = [call.kwargs["preferred_title"] for call in pipe.wiki_sources.await_args_list]
+                self.assertEqual(titles, ["Callahan", second])
+                for call, title in zip(pipe.wiki_sources.await_args_list, titles):
+                    url = f"https://foxhole.wiki.gg/wiki/{title}"
+                    self.assertEqual(call.args[1]["filter"]["must"], [{"key": "url", "match": {"value": url}}])
+                    self.assertIn(url, answer)
+                prompt = pipe.post.await_args.args[-1]["messages"][0]["content"]
+                self.assertIn(f"Callahan и {second}", prompt)
+        answer = await pipe.pipe({"messages": [{"role": "user", "content": "расскажи про Каллахана"}]})
+        self.assertIn("персонажа", answer)
+        self.assertIn("линкор Callahan", answer)
+
+    async def test_uses_shared_class_for_ambiguous_alias_and_asks_when_pairs_tie(self):
+        from foxhole_rag.routing import resolve_vehicle_comparison
+
+        left = {"article_title": "A", "vehicle_class": "tankette"}
+        other = {"article_title": "B", "vehicle_class": "destroyer"}
+        right = {"article_title": "C", "vehicle_class": "tankette"}
+        cards = AsyncMock(side_effect=[[left, other], [right]])
+        self.assertEqual(await resolve_vehicle_comparison(None, ("first", "second"), cards), ("", (left, right)))
+        cards = AsyncMock(side_effect=[[left, other], [right, {"article_title": "D", "vehicle_class": "destroyer"}]])
+        prompt, pair = await resolve_vehicle_comparison(None, ("first", "second"), cards)
+        self.assertFalse(pair)
+        self.assertIn("A / C", prompt)
+        self.assertIn("B / D", prompt)
+
+
 class ThinkingTest(IsolatedAsyncioTestCase):
     async def test_thinking_is_optional_and_only_final_answer_is_returned(self):
         pipe = Pipe()

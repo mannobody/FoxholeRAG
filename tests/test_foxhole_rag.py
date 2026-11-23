@@ -232,6 +232,7 @@ class VehicleComparisonTest(IsolatedAsyncioTestCase):
                 "vehicle_name": title, "article_title": title, "vehicle_class": kind,
                 "url": f"https://foxhole.wiki.gg/wiki/{title}",
                 "source": "foxhole_wiki", "text": f"{title}. Class: {kind}.",
+                "vehicle_stats": {"vehicle_hp": "85960" if kind == "battleship" else "25000"},
             }
             for alias, title, kind in (
                 ("callahan", "Callahan", "battleship"), ("titan", "Titan", "battleship"),
@@ -264,6 +265,7 @@ class VehicleComparisonTest(IsolatedAsyncioTestCase):
                     self.assertIn(url, answer)
                 prompt = pipe.post.await_args.args[-1]["messages"][0]["content"]
                 self.assertIn(f"Callahan и {second}", prompt)
+                self.assertEqual("Прочность (HP) — 85960" in prompt, second == "Titan")
         answer = await pipe.pipe({"messages": [{"role": "user", "content": "расскажи про Каллахана"}]})
         self.assertIn("персонажа", answer)
         self.assertIn("линкор Callahan", answer)

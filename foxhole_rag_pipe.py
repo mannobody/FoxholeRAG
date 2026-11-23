@@ -9,7 +9,7 @@ import json
 import aiohttp
 from pydantic import BaseModel, Field
 
-from foxhole_rag.rendering import vehicle_specification, vehicle_variant_list
+from foxhole_rag.rendering import VEHICLE_SPEC_FIELDS, vehicle_specification, vehicle_variant_list
 from foxhole_rag.retrieval import RetrievalMixin
 from foxhole_rag.routing import (
     CALLAHAN_BATTLESHIP_TITLES,
@@ -172,12 +172,20 @@ class Pipe(RetrievalMixin):
                 ]
                 prompt = SYSTEM_PROMPT
                 if comparison:
+                    left_stats, right_stats = (card.get("vehicle_stats", {}) for card in comparison)
+                    equal_stats = [
+                        f"{labels[0]} — {left_stats[key]}" for key, labels in VEHICLE_SPEC_FIELDS.items()
+                        if key in left_stats and left_stats[key] == right_stats.get(key)
+                    ]
                     prompt += (
                         f"\nПользователь указал два объекта с заголовками Wiki {subjects}."
                         " Укажи оригинальные имена и классы моделей. Бери характеристики из обеих карточек [1] и [2]."
-                        " Числа и калибры записывай цифрами, сохраняя точные значения и единицы измерения из карточек."
-                        " Если значения параметра совпадают, укажи, что он одинаков у обеих моделей."
+                        " Числа и калибры записывай цифрами, сохраняя их точные значения."
+                        " Указывай единицы измерения только там, где они есть в карточке."
+                        " Если упоминаешь совпадающий параметр, укажи, что он одинаков у обеих моделей."
                     )
+                    if equal_stats:
+                        prompt += "\nУ обеих моделей одинаковые характеристики [1], [2]. " + ", ".join(equal_stats) + "."
                 elif vehicle or wiki_titles:
                     subject = vehicle["article_title"] if vehicle else wiki_titles[0]
                     prompt += (

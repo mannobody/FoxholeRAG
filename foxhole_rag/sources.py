@@ -4,6 +4,10 @@ import re
 
 
 def source_title(payload, guild_id):
+    if payload.get("record_type") == "slang_term":
+        url = payload.get("url") or ""
+        title = f"Словарь Foxhole: {payload.get('title') or 'термин'}"
+        return title, url if re.fullmatch(r"https://steamcommunity\.com/sharedfiles/filedetails/\?id=[0-9]+", url) else None
     if payload.get("source") == "foxhole_wiki":
         url = payload.get("url", "")
         title = f"Foxhole Wiki: {payload.get('title') or 'статья'}"

@@ -303,6 +303,52 @@ class ThinkingTest(IsolatedAsyncioTestCase):
             self.assertEqual(request["options"]["num_predict"], expected_limit)
 
 
+class SlangSearchTest(IsolatedAsyncioTestCase):
+    async def test_pipe_prefers_exact_alias_and_cites_the_steam_guide(self):
+        pipe = Pipe()
+        pipe.valves.WIKI_COLLECTION = ""
+        url = "https://steamcommunity.com/sharedfiles/filedetails/?id=2794582818"
+        card = {"record_type": "slang_term", "title": "База-бункер", "text": "ББшка — база-бункер.", "url": url}
+        pipe.post = AsyncMock(side_effect=[
+            {"embeddings": [[0.1]]},
+            {"message": {"content": "ББшка — база-бункер [1]."}},
+        ])
+        session = MagicMock()
+        response = session.post.return_value.__aenter__.return_value
+        response.status = 200
+        response.json = AsyncMock(return_value={"result": {"points": [{"payload": card}]}})
+        context = MagicMock()
+        context.__aenter__.return_value = session
+        with patch("aiohttp.ClientSession", return_value=context):
+            answer = await pipe.pipe({"messages": [{"role": "user", "content": "Что значит «ББшка»?"}]})
+        self.assertIn(f"[Словарь Foxhole: База-бункер]({url})", answer)
+        self.assertTrue(session.post.call_args.args[0].endswith("/foxhole_slang_qwen3_06b/points/scroll"))
+        self.assertEqual(session.post.call_args.kwargs["json"]["filter"], {
+            "must": [{"key": "alias_keys", "match": {"value": "ббшка"}}],
+        })
+        self.assertEqual(session.post.call_count, 1)
+
+    async def test_archive_query_keeps_discord_and_legacy_slang_separate(self):
+        pipe = Pipe()
+        pipe.valves.WIKI_COLLECTION = ""
+        pipe.post = AsyncMock(return_value={"embeddings": [[0.1]]})
+        pipe.archive_sources = AsyncMock(return_value=[{"text": "Архив"}])
+        pipe.slang_sources = AsyncMock(return_value=[{"text": "Карточка"}])
+
+        self.assertEqual(await pipe.retrieve(None, "Вопрос"), [{"text": "Карточка"}])
+        pipe.archive_sources.assert_not_awaited()
+        pipe.valves.DISCORD_ENABLED = True
+        self.assertEqual(await pipe.retrieve(None, "Вопрос"), [{"text": "Карточка"}, {"text": "Архив"}])
+        self.assertEqual(pipe.archive_sources.await_args.args[-1]["filter"], {"must_not": [{"is_empty": {"key": "message_id"}}]})
+
+        pipe.valves.DISCORD_ENABLED = False
+        session = MagicMock()
+        session.post.return_value.__aenter__.return_value.status = 404
+        del pipe.slang_sources
+        self.assertEqual(await pipe.retrieve(session, "Вопрос"), [{"text": "Архив"}])
+        self.assertEqual(pipe.archive_sources.await_args.args[-1]["filter"], {"must": [{"is_empty": {"key": "message_id"}}]})
+
+
 class DeployTest(TestCase):
     def test_bundled_pipe_runs_without_the_project_package(self):
         source = build_pipe_source()

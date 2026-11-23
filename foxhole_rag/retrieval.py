@@ -1,6 +1,11 @@
 """Retrieve material from the Ollama and Qdrant services."""
 
 import asyncio
+import re
+
+
+def alias_key(text):
+    return " ".join(re.findall(r"[^\W_]+", text.casefold().replace("ё", "е")))
 
 
 class RetrievalMixin:
@@ -70,13 +75,54 @@ class RetrievalMixin:
             ]}
             return await self.wiki_sources(session, query_data, preferred_title=wiki_titles[0])
 
-        mixed_query = query_data
-        if not self.valves.DISCORD_ENABLED:
-            mixed_query = {**query_data, "filter": {"must": [{"is_empty": {"key": "message_id"}}]}}
-        result, wiki = await asyncio.gather(
-            self.post(session, "Qdrant", f"{points_url}/query", mixed_query),
+        slang, wiki = await asyncio.gather(
+            self.slang_sources(session, query_data, query.split("\n", 1)[0]),
             self.wiki_sources(session, query_data),
         )
+        archive = []
+        if self.valves.DISCORD_ENABLED or not slang:
+            archive_query = query_data.copy()
+            message_field = {"is_empty": {"key": "message_id"}}
+            if slang:
+                archive_query["filter"] = {"must_not": [message_field]}
+            elif not self.valves.DISCORD_ENABLED:
+                archive_query["filter"] = {"must": [message_field]}
+            archive = await self.archive_sources(session, points_url, archive_query)
+
+        remaining = 10 - len(wiki)
+        archive_limit = remaining - min(len(slang), (remaining + 1) // 2)
+        archive = archive[:archive_limit]
+        return [*wiki, *slang[:remaining - len(archive)], *archive]
+
+    async def slang_sources(self, session, query_data, question):
+        collection = self.valves.SLANG_COLLECTION
+        if not collection:
+            return []
+        points = f"{self.valves.QDRANT_URL.rstrip('/')}/collections/{collection}/points"
+        key = alias_key(question)
+        key = re.sub(r"^(?:что такое|что значит|что означает|как расшифровывается|what is|what are) ", "", key)
+        key = re.sub(r"^what does (.+) mean$", r"\1", key)
+        requests = []
+        if key and len(key.split()) <= 5:
+            requests.append(("scroll", {
+                "filter": {"must": [{"key": "alias_keys", "match": {"value": key}}]},
+                "limit": query_data["limit"], "with_payload": True, "with_vector": False,
+            }))
+        requests.append(("query", query_data))
+        for endpoint, request in requests:
+            async with session.post(f"{points}/{endpoint}", json=request) as response:
+                if response.status == 404:
+                    return []
+                if not response.ok:
+                    raise RuntimeError(f"Qdrant вернул HTTP {response.status} при поиске по словарю.")
+                hits = (await response.json())["result"]["points"]
+            sources = [hit["payload"] for hit in hits if (hit.get("payload") or {}).get("text")]
+            if sources:
+                return sources
+        return []
+
+    async def archive_sources(self, session, points_url, query_data):
+        result = await self.post(session, "Qdrant", f"{points_url}/query", query_data)
         hits = result["result"]["points"]
         message_ids = [
             hit["payload"]["message_id"]
@@ -107,7 +153,7 @@ class RetrievalMixin:
                 if info.get("text") and point["id"] not in seen:
                     sources.append(info)
                     seen.add(point["id"])
-        return [*wiki, *sources[:10 - len(wiki)]]
+        return sources
 
     async def wiki_sources(self, session, query_data, preferred_title=None):
         if not self.valves.WIKI_COLLECTION:

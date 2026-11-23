@@ -1,6 +1,6 @@
 """
 title: Foxhole RAG
-version: 1.3.5
+version: 1.3.6
 description: Поиск по архиву Foxhole и словарю с ответами локальной модели.
 """
 
@@ -66,6 +66,7 @@ class Pipe(RetrievalMixin):
         OLLAMA_URL: str = "http://127.0.0.1:11436"
         QDRANT_URL: str = "http://127.0.0.1:6333"
         COLLECTION: str = "foxhole_full_qwen3_06b"
+        SLANG_COLLECTION: str = "foxhole_slang_qwen3_06b"
         WIKI_COLLECTION: str = "foxhole_wiki_qwen3_06b"
         EMBEDDING_MODEL: str = "qwen3-embedding:0.6b"
         CHAT_MODEL: str = "qwen3:8b"

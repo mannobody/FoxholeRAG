@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from foxhole_rag.rendering import vehicle_specification, vehicle_variant_list
 from foxhole_rag.retrieval import RetrievalMixin
 from foxhole_rag.routing import (
+    CALLAHAN_BATTLESHIP_TITLES,
     VEHICLE_CLARIFICATION,
     VEHICLE_SPEC_REQUEST,
     WIKI_QUERY_HINTS,
@@ -116,8 +117,10 @@ class Pipe(RetrievalMixin):
                     clarification, vehicle = await self.resolve_vehicle(session, question, history)
                     if not (clarification or vehicle):
                         clarification, wiki_titles = resolve_callahan(question, history)
-                        if wiki_titles and wiki_titles[0] == "Callahan (Battleship)":
-                            cards = await self.vehicle_cards(session, {"article_title": wiki_titles[0]})
+                        if wiki_titles == CALLAHAN_BATTLESHIP_TITLES:
+                            cards = await self.vehicle_cards(
+                                session, {"vehicle_class": "battleship", "vehicle_aliases": "callahan"}
+                            )
                             vehicle = cards[0] if cards else None
                     if clarification:
                         yield clarification

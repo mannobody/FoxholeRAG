@@ -30,8 +30,13 @@ class RetrievalMixin:
                 result = (await response.json())["result"]
             cards.extend(point["payload"] for point in result["points"])
             if result.get("next_page_offset") is None:
-                return sorted(cards, key=lambda card: card["vehicle_name"].casefold())
+                break
             request["offset"] = result["next_page_offset"]
+
+        # A legacy Wiki import can still contain a card under a redirect title.
+        redirect_titles = {title.casefold() for card in cards for title in card.get("wiki_aliases", ())}
+        canonical_cards = (card for card in cards if card["article_title"].casefold() not in redirect_titles)
+        return sorted(canonical_cards, key=lambda card: card["vehicle_name"].casefold())
 
     async def retrieve(self, session, query, wiki_titles=(), vehicle=None):
         ollama = self.valves.OLLAMA_URL.rstrip("/")

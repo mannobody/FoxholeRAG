@@ -156,6 +156,36 @@ class VehicleSearchTest(IsolatedAsyncioTestCase):
         self.assertEqual(await pipe.resolve_vehicle(None, "про Titan", history), ("", titan))
         self.assertEqual(await pipe.resolve_vehicle(None, "Callahan", history), ("", callahan))
 
+    async def test_legacy_redirect_card_does_not_duplicate_callahan(self):
+        pipe = Pipe()
+        legacy = {
+            "vehicle_name": "Callahan", "article_title": "Callahan (Battleship)",
+            "url": "https://foxhole.wiki.gg/wiki/Callahan_%28Battleship%29",
+            "source": "foxhole_wiki", "vehicle_stats": {"vehicle_hp": "49000"},
+        }
+        canonical = {
+            **legacy, "article_title": "Callahan", "url": "https://foxhole.wiki.gg/wiki/Callahan",
+            "wiki_aliases": ["Callahan (Battleship)"], "vehicle_aliases": ["callahan", "callahan (battleship)"],
+            "vehicle_stats": {"vehicle_hp": "50000"},
+        }
+        titan = {"vehicle_name": "Titan", "article_title": "Titan"}
+        response = MagicMock(status=200, ok=True)
+        response.json = AsyncMock(return_value={"result": {"points": [
+            {"payload": card} for card in [legacy, titan, canonical]
+        ]}})
+        request = MagicMock()
+        request.__aenter__.return_value = response
+        question = "какие характеристики у линкора"
+        history = [{"role": "user", "content": question}]
+        with patch("aiohttp.ClientSession.post", return_value=request):
+            clarification = await pipe.pipe({"messages": history})
+            self.assertEqual(clarification, "Какую модель ты имеешь в виду? Callahan, Titan.")
+            history.append({"role": "assistant", "content": clarification})
+            for name in ("Callahan", "Callahan (Battleship)"):
+                answer = await pipe.pipe({"messages": [*history, {"role": "user", "content": name}]})
+                self.assertIn("50000", answer)
+                self.assertIn(canonical["url"] + ")", answer)
+
     async def test_rocket_tankette_followup_limits_retrieval_to_the_selected_article(self):
         pipe = Pipe()
         actaeon = {"vehicle_name": "T12 “Actaeon” Tankette", "article_title": "T12 “Actaeon” Tankette"}

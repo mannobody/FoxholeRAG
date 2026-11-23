@@ -10,14 +10,14 @@ CALLAHAN_CLARIFICATION = {
     "en": "Do you mean Iain Callahan (the character), the Callahan clan, Callahan’s Passage (the region), or the Callahan battleship?",
 }
 CALLAHAN_NAME = re.compile(r"\b(?:каллахан(?:а|у|е|ом|ов)?|callahan)\b")
+CALLAHAN_BATTLESHIP_TITLES = ("Callahan", "Callahan (Battleship)", "Callahan (Battleship) — General Info")
 CALLAHAN_SENSES = (
     (r"\b(?:и[эе]н\w*|ай[эе]н\w*|iain|персонаж\w*|(?:историческ\w* )?личност\w*|архонт\w*|character|archon)\b",
      ("Characters — Iain Callahan",)),
     (r"\b(?:клан\w*|род|clan)\b", ("Characters — Callahan Clan",)),
     (r"\b(?:регион\w*|карт\w*|пассаж\w*|passage|region|map)\b",
      ("Callahan's Passage", "Callahan's Passage — Map")),
-    (r"\b(?:линкор\w*|корабл\w*|battleship|ship)\b",
-     ("Callahan (Battleship)", "Callahan (Battleship) — General Info")),
+    (r"\b(?:линкор\w*|корабл\w*|battleship|ship)\b", CALLAHAN_BATTLESHIP_TITLES),
 )
 WIKI_QUERY_HINTS = {
     "Characters — Iain Callahan": "Iain Callahan biography and role in the history of the Wardens",

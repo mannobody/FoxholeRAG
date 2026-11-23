@@ -229,17 +229,17 @@ class ThinkingTest(IsolatedAsyncioTestCase):
         pipe = Pipe()
         pipe.retrieve = AsyncMock(return_value=[{"text": "Пример данных для ответа."}])
         messages = {"messages": [{"role": "user", "content": "Расскажи про игру"}]}
-        for enabled, task, expected in (
-            (False, None, False),
-            (True, None, True),
-            (True, "title_generation", False),
+        for enabled, task, expected_think, expected_limit in (
+            (False, None, False, 2048),
+            (True, None, True, 3072),
+            (True, "title_generation", False, 750),
         ):
             pipe.valves.THINK_ENABLED = enabled
             pipe.post = AsyncMock(return_value={"message": {"thinking": "internal", "content": "Ответ"}})
             self.assertEqual(await pipe.pipe(messages, task), "Ответ")
             request = pipe.post.await_args.args[-1]
-            self.assertIs(request["think"], expected)
-            self.assertEqual(request["options"]["num_predict"], 3072 if expected else 750)
+            self.assertIs(request["think"], expected_think)
+            self.assertEqual(request["options"]["num_predict"], expected_limit)
 
 
 class DeployTest(TestCase):

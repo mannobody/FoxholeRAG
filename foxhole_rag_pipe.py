@@ -186,12 +186,13 @@ class Pipe(RetrievalMixin):
 
             url = f"{self.valves.OLLAMA_URL.rstrip('/')}/api/chat"
             think = self.valves.THINK_ENABLED and not task
+            num_predict = 750 if task else 2048
             request = {
                 "model": self.valves.CHAT_MODEL,
                 "messages": messages,
                 "stream": stream,
                 "think": think,
-                "options": {"num_ctx": 8192, "num_predict": 3072 if think else 750, "temperature": 0.2},
+                "options": {"num_ctx": 8192, "num_predict": 3072 if think else num_predict, "temperature": 0.2},
             }
             chunks = []
             if stream:

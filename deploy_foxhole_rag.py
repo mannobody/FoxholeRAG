@@ -11,28 +11,36 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 
 PIPE_MODULES = (
+    "foxhole_rag/aedile.py",
     "foxhole_rag/sources.py",
     "foxhole_rag/routing.py",
     "foxhole_rag/rendering.py",
     "foxhole_rag/retrieval.py",
     "foxhole_rag_pipe.py",
 )
+PIPE_V2_MODULES = (
+    "foxhole_rag/aedile.py",
+    "foxhole_rag/sources.py",
+    "foxhole_rag/wiki_scope.py",
+    "foxhole_rag/search_v2.py",
+    "foxhole_rag_pipe_v2.py",
+)
 
 
-def build_pipe_source():
+def build_pipe_source(modules=PIPE_MODULES):
     """Bundle the modules in dependency order for Open WebUI's single-file loader."""
     root = Path(__file__).parent
     metadata = ""
     imports = {}
     bodies = []
-    for filename in PIPE_MODULES:
+    for filename in modules:
         path = root / filename
         source = path.read_text(encoding="utf-8")
         module = ast.parse(source, filename=str(path))
         lines = source.splitlines()
         if ast.get_docstring(module, clean=False) is not None:
             docstring = module.body[0]
-            if filename == PIPE_MODULES[-1]:
+            if filename == modules[-1]:
                 metadata = ast.get_source_segment(source, docstring)
             start, end = docstring.lineno - 1, docstring.end_lineno
             lines[start:end] = [""] * (end - start)
@@ -91,12 +99,14 @@ def update_function(base_url, function_id, key, content, dry_run=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pipeline", choices=("v1", "v2"), default="v1", help="Select the Pipe implementation")
     options = parser.add_mutually_exclusive_group()
     options.add_argument("--dry-run", action="store_true", help="Check access and compare code without updating")
     options.add_argument("--build", action="store_true", help="Print the standalone Open WebUI Pipe")
     args = parser.parse_args()
-    content = build_pipe_source()
-    compile(content, PIPE_MODULES[-1], "exec")
+    modules = PIPE_V2_MODULES if args.pipeline == "v2" else PIPE_MODULES
+    content = build_pipe_source(modules)
+    compile(content, modules[-1], "exec")
     if args.build:
         print(content, end="")
         return
@@ -104,7 +114,10 @@ def main():
     if not key:
         parser.exit(1, "Нужен ключ администратора Open WebUI в OPEN_WEBUI_API_KEY.\n")
     base_url = os.environ.get("OPEN_WEBUI_URL") or "http://127.0.0.1:3000"
-    function_id = os.environ.get("OPEN_WEBUI_FUNCTION_ID") or "foxhole_rag"
+    if args.pipeline == "v2":
+        function_id = os.environ.get("OPEN_WEBUI_V2_FUNCTION_ID") or "foxhole_rag_v2"
+    else:
+        function_id = os.environ.get("OPEN_WEBUI_FUNCTION_ID") or "foxhole_rag"
     try:
         print(update_function(base_url, function_id, key, content, args.dry_run))
     except HTTPError as error:

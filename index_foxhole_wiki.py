@@ -14,6 +14,8 @@ from urllib.request import Request, urlopen
 import uuid
 import xml.etree.ElementTree as ET
 
+from foxhole_rag.wiki_scope import is_wiki_translation
+
 
 COLLECTION = "foxhole_wiki_qwen3_06b"
 EMBEDDING_MODEL = "qwen3-embedding:0.6b"
@@ -164,6 +166,8 @@ def record_chunks(records, origin):
         url = record["url"]
         if not re.fullmatch(r"https://foxhole\.wiki\.gg/wiki/[^\s()<>]+", url):
             raise ValueError(f"Invalid Foxhole Wiki URL: {url}")
+        if is_wiki_translation(record):
+            continue
         record = {**record, "source": "foxhole_wiki", "license": "CC BY-SA 4.0"}
         if record.get("record_type") == "vehicle_infobox":
             yield str(uuid.uuid5(uuid.NAMESPACE_URL, f"{url}#vehicle-infobox")), record

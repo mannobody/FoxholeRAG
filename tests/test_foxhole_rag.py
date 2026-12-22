@@ -304,6 +304,33 @@ class ThinkingTest(IsolatedAsyncioTestCase):
 
 
 class SlangSearchTest(IsolatedAsyncioTestCase):
+    async def test_pipe_replaces_generated_bibliography_in_both_response_modes(self):
+        pipe = Pipe()
+        pipe.valves.WIKI_COLLECTION = ""
+        url = "https://foxhole.wiki.gg/wiki/Basic_Materials"
+        pipe.retrieve = AsyncMock(return_value=[
+            {"source": "foxhole_wiki", "title": "Basic Materials", "text": "Bmats", "url": url},
+        ])
+        body = "Бматы — основной строительный ресурс в Foxhole. " * 3 + "[1]"
+        chunks = [body, "\n\n**Ист", "очники**", "\n- [1] [Выдуманная ссылка](https://example.com)"]
+        pipe.post = AsyncMock(return_value={"message": {"content": "".join(chunks)}})
+        expected = f"{body}\n\n**Источники**\n- [1] [Foxhole Wiki: Basic Materials]({url})"
+        request = {"messages": [{"role": "user", "content": "Что такое бматы?"}]}
+        self.assertEqual(await pipe.pipe(request), expected)
+
+        session = MagicMock()
+        response = session.post.return_value.__aenter__.return_value
+        response.content.__aiter__.return_value = [
+            json.dumps({"message": {"content": chunk}}).encode() for chunk in chunks
+        ]
+        context = MagicMock()
+        context.__aenter__.return_value = session
+        with patch("aiohttp.ClientSession", return_value=context):
+            stream = await pipe.pipe({**request, "stream": True})
+            emitted = [chunk async for chunk in stream]
+        self.assertEqual("".join(emitted), expected)
+        self.assertTrue(body.startswith(emitted[0]))
+
     async def test_pipe_prefers_exact_alias_and_cites_the_steam_guide(self):
         pipe = Pipe()
         pipe.valves.WIKI_COLLECTION = ""

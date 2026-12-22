@@ -19,8 +19,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install 'aiohttp>=3.9,<4' 'pydantic>=2,<3' 'mwparserfromhell>=0.6,<1'
-      - run: python -m py_compile foxhole_rag_pipe.py foxhole_rag/*.py index_foxhole_wiki.py sync_foxhole_wiki.py wiki_html.py deploy_foxhole_rag.py
+      - run: python -m pip install 'aiohttp>=3.9,<4' 'pydantic>=2,<3' 'mwparserfromhell>=0.6,<1' 'streamlit>=1.68,<2'
+      - run: python -m py_compile foxhole_rag_pipe.py foxhole_rag_pipe_v2.py foxhole_rag/*.py index_foxhole_wiki.py sync_foxhole_wiki.py wiki_html.py deploy_foxhole_rag.py
       - run: python -m unittest discover -s tests
 
   deploy:

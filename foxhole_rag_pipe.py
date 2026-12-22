@@ -1,14 +1,18 @@
 """
 title: Foxhole RAG
 version: 1.3.6
-description: Поиск по архиву Foxhole и словарю с ответами локальной модели.
+description: Поиск по материалам Foxhole с ответами Ollama или DeepSeek.
 """
 
 import json
+import os
+from contextlib import aclosing
+from typing import Literal
 
 import aiohttp
 from pydantic import BaseModel, Field
 
+from foxhole_rag.aedile import AEDILE_URL, aedile_answer
 from foxhole_rag.rendering import VEHICLE_SPEC_FIELDS, vehicle_specification, vehicle_variant_list
 from foxhole_rag.retrieval import RetrievalMixin
 from foxhole_rag.routing import (
@@ -22,11 +26,13 @@ from foxhole_rag.routing import (
     resolve_vehicle_comparison,
     vehicle_query,
 )
-from foxhole_rag.sources import render_references, source_title
+from foxhole_rag.sources import SOURCE_HEADING, SOURCE_HEADING_LOOKBEHIND, render_references, source_title
 
 
 SYSTEM_PROMPT = """Ты отвечаешь на вопросы об игре Foxhole по найденным материалам.
 Отвечай на языке вопроса. Ссылайся на материалы номерами в формате [1], [2].
+Ставь номера рядом с утверждениями. Список источников и ссылки после ответа
+добавляются автоматически.
 На короткий вопрос о значении одного термина дай одно определение в одном
 коротком абзаце, с одной ссылкой на самый прямой источник.
 Объединяй сленг, синонимы и прежние названия одного объекта в одном определении.
@@ -65,11 +71,14 @@ class Pipe(RetrievalMixin):
     class Valves(BaseModel):
         OLLAMA_URL: str = "http://127.0.0.1:11436"
         QDRANT_URL: str = "http://127.0.0.1:6333"
+        AEDILE_URL: str = Field(default=AEDILE_URL, description="URL игрового калькулятора Aedile")
         COLLECTION: str = "foxhole_full_qwen3_06b"
         SLANG_COLLECTION: str = "foxhole_slang_qwen3_06b"
         WIKI_COLLECTION: str = "foxhole_wiki_qwen3_06b"
         EMBEDDING_MODEL: str = "qwen3-embedding:0.6b"
         CHAT_MODEL: str = "qwen3:8b"
+        CHAT_PROVIDER: Literal["ollama", "deepseek"] = "ollama"
+        DEEPSEEK_MODEL: str = "deepseek-flash"
         THINK_ENABLED: bool = Field(default=False, description="Включить рассуждение")
         DISCORD_ENABLED: bool = Field(default=False, description="Искать по сообщениям Discord")
         DISCORD_GUILD_ID: str = Field(default="", description="ID сервера для ссылок на сообщения")
@@ -103,17 +112,81 @@ class Pipe(RetrievalMixin):
     async def resolve_vehicle(self, session, question, history):
         return await find_vehicle(session, question, history, self.vehicle_cards)
 
+    async def deepseek_response(self, session, messages, stream, think, limit):
+        api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+        if not api_key:
+            raise RuntimeError("Задайте DEEPSEEK_API_KEY в окружении сервера Open WebUI.")
+        request = {
+            "model": self.valves.DEEPSEEK_MODEL,
+            "messages": messages,
+            "stream": stream,
+            "thinking": {"type": "enabled" if think else "disabled"},
+            "max_tokens": limit,
+        }
+        if think:
+            request["reasoning_effort"] = "low"
+        async with session.post(
+            "https://api.deepseek.com/chat/completions",
+            json=request,
+            headers={"Authorization": f"Bearer {api_key}"},
+            allow_redirects=False,
+        ) as response:
+            if response.status != 200:
+                raise RuntimeError(f"DeepSeek вернул HTTP {response.status}.")
+            if not stream:
+                result = await response.json()
+                choices = result.get("choices") or []
+                content = choices[0]["message"].get("content") if choices else None
+                if not content:
+                    raise RuntimeError("DeepSeek не вернул текст ответа.")
+                yield content
+                return
+
+            async for line in response.content:
+                if not line.startswith(b"data:"):
+                    continue
+                data = line[5:].strip()
+                if data == b"[DONE]":
+                    return
+                event = json.loads(data)
+                if event.get("error"):
+                    raise RuntimeError("DeepSeek прервал генерацию ответа.")
+                choices = event.get("choices") or []
+                if choices:
+                    content = choices[0]["delta"].get("content")
+                    if content:
+                        yield content
+            raise RuntimeError("DeepSeek прервал поток ответа.")
+
+    async def ollama_stream(self, session, url, request):
+        async with session.post(url, json=request) as response:
+            if not response.ok:
+                raise RuntimeError(f"Ollama вернул HTTP {response.status}.")
+            async for line in response.content:
+                if not line.strip():
+                    continue
+                event = json.loads(line)
+                if event.get("error"):
+                    raise RuntimeError("Ollama прервал генерацию ответа.")
+                content = event.get("message", {}).get("content")
+                if content:
+                    yield content
+
     async def answer(self, messages, last_user, task, stream):
         timeout = aiohttp.ClientTimeout(total=self.valves.TIMEOUT_SECONDS)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             sources = []
             if not task:
+                question = messages[last_user]["content"]
+                calculation = await aedile_answer(session, self.valves.AEDILE_URL, question)
+                if calculation is not None:
+                    yield calculation
+                    return
                 history = [
                     {**message, "content": message["content"][-1200:]}
                     for message in messages[:last_user]
                     if message["role"] != "system"
                 ][-4:]
-                question = messages[last_user]["content"]
                 wiki_titles = ()
                 vehicle = None
                 comparison = ()
@@ -214,33 +287,57 @@ class Pipe(RetrievalMixin):
             url = f"{self.valves.OLLAMA_URL.rstrip('/')}/api/chat"
             think = self.valves.THINK_ENABLED and not task
             num_predict = 750 if task else 2048
+            limit = 3072 if think else num_predict
+            use_deepseek = self.valves.CHAT_PROVIDER == "deepseek"
             request = {
                 "model": self.valves.CHAT_MODEL,
                 "messages": messages,
                 "stream": stream,
                 "think": think,
-                "options": {"num_ctx": 8192, "num_predict": 3072 if think else num_predict, "temperature": 0.2},
+                "options": {"num_ctx": 8192, "num_predict": limit, "temperature": 0.2},
             }
-            chunks = []
+            answer = ""
+            emitted = 0
+            heading = None
             if stream:
-                async with session.post(url, json=request) as response:
-                    if not response.ok:
-                        raise RuntimeError(f"Ollama вернул HTTP {response.status}.")
-                    async for line in response.content:
-                        if not line.strip():
-                            continue
-                        event = json.loads(line)
-                        if event.get("error"):
-                            raise RuntimeError("Ollama прервал генерацию ответа.")
-                        chunk = event.get("message", {}).get("content", "")
-                        if chunk:
-                            chunks.append(chunk)
+                chunks = (
+                    self.deepseek_response(session, messages, stream, think, limit)
+                    if use_deepseek else self.ollama_stream(session, url, request)
+                )
+                async with aclosing(chunks):
+                    async for chunk in chunks:
+                        if not sources:
                             yield chunk
+                            continue
+                        answer += chunk
+                        if heading is None:
+                            heading = SOURCE_HEADING.search(answer, emitted)
+                            if heading:
+                                end = len(answer[:heading.start()].rstrip())
+                            else:
+                                end = len(answer) - SOURCE_HEADING_LOOKBEHIND
+                            if end > emitted:
+                                yield answer[emitted:end]
+                                emitted = end
+            elif use_deepseek:
+                answer = "".join([chunk async for chunk in self.deepseek_response(
+                    session, messages, stream, think, limit,
+                )])
             else:
                 result = await self.post(session, "Ollama", url, request)
-                chunks.append(result["message"]["content"])
-                yield chunks[0]
+                answer = result["message"]["content"]
 
-            references = render_references("".join(chunks), sources, self.valves.DISCORD_GUILD_ID)
+            if not sources:
+                if answer:
+                    yield answer
+                return
+            if heading is None:
+                heading = SOURCE_HEADING.search(answer + "\n", emitted)
+            body = answer[:heading.start()].rstrip() if heading else answer
+            if len(body) > emitted:
+                yield body[emitted:]
+            references = render_references(body, sources, self.valves.DISCORD_GUILD_ID)
+            if not references and heading:
+                references = render_references(answer[heading.end():], sources, self.valves.DISCORD_GUILD_ID)
             if references:
                 yield references

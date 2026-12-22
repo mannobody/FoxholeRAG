@@ -3,6 +3,16 @@
 import re
 
 
+SOURCE_HEADING_LOOKBEHIND = 64
+# Keep the maximum heading width below the streaming lookbehind.
+SOURCE_HEADING = re.compile(
+    r"^[ \t]{0,3}(?:#{1,6}[ \t]{1,3})?(?:\*\*|__)?"
+    r"(?:источники|sources|references)[ \t]{0,3}:?(?:\*\*|__)?"
+    r"[ \t]{0,3}:?[ \t]{0,3}\r?\n",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
 def source_title(payload, guild_id):
     if payload.get("record_type") == "slang_term":
         url = payload.get("url") or ""

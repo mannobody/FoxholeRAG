@@ -1,84 +1,36 @@
 # FoxholeRAG
 
-FoxholeRAG — проект для университетской практики по разработке ИИ-помощников с локальным инференсом. Первый сценарий — русскоязычный Q&A-бот для Discord-сервера игры Foxhole. Тот же подход можно проверить на базе знаний организации, заменив игровые материалы внутренними документами.
+FoxholeRAG is a self-hosted Q&A assistant for the game Foxhole, built for Russian-speaking players. Ask about gameplay, logistics, vehicles, or community slang. The assistant uses recent messages to interpret follow-up questions and cites the material it used to answer.
 
-## Как работает помощник
+For example, ask “What are bmats in Foxhole?” and then “What are they made from?” The assistant can use the first question to understand that the follow-up is about Basic Materials.
 
-Пользователь задаёт вопрос и может уточнить его в нескольких следующих репликах, как в чате DeepSeek. Бот ведёт отдельную историю для каждого разговора и учитывает её при поиске. Например, после вопроса «Как доставить материалы на базу?» он должен понять, к какой доставке относится уточнение «А если дорога перекрыта?». Пользователь может начать новый разговор.
+## How it works
 
-Рабочий ориентир для первой версии — окно в 4–8 тысяч токенов на инструкции, историю, найденные фрагменты и ответ. В запрос попадают последние реплики и несколько релевантных источников. Бот указывает источники и сообщает, когда материалов недостаточно. Если обсуждение относится к старой версии игры, бот обозначает это по доступным данным.
+The assistant uses retrieval-augmented generation (RAG). It searches Foxhole Wiki excerpts, structured vehicle records, and glossary entries, then gives the language model the relevant passages and recent conversation. It handles exact slang aliases and uses semantic search to find related material. Open WebUI hosts the pipeline, Qdrant stores the search index, and Ollama runs the embedding model (`qwen3-embedding:0.6b`) and chat model (`qwen3:8b`) locally.
 
-Генерация, поиск и, при добавлении, модели эмбеддингов и переранжирования запускаются локально. Discord служит каналом общения. Основная среда разработки — Ubuntu, RTX 5060 Ti с 16 ГБ VRAM и 32 ГБ оперативной памяти.
+## Quick start
 
-## Данные и приватность
-
-Исходные материалы — архив Discord в JSONL с 39 072 сообщениями за 2019–2026 годы и словарь сленга Foxhole. При обработке сохраняем даты и ссылки на сообщения, восстанавливаем обсуждения по `reply_to` и сопоставляем сленг с официальными названиями. Для фактов, которые меняются с обновлениями, учитываем версию игры, если она известна.
-
-Git-репозиторий будет **приватным**. В Git храним код, документацию, промпты, настройки экспериментов и обезличенные проверочные примеры. Исходную переписку, индексы, веса моделей и секреты храним вне истории Git.
-
-### Foxhole Wiki в Open WebUI
-
-Модель **Foxhole RAG** по умолчанию ищет по карточкам сленга в `foxhole_slang_qwen3_06b` и статьям в `foxhole_wiki_qwen3_06b`. Для коротких запросов о терминах сначала проверяются точные варианты названия. Если коллекция карточек недоступна (HTTP 404), Pipe обращается к прежнему словарю. Поиск по архиву Discord можно включить настройкой `DISCORD_ENABLED`. Цитаты ведут к руководству Steam, статьям Wiki или сообщениям Discord при заданном `DISCORD_GUILD_ID`.
-
-В настройках функции Open WebUI переключатель **Включить рассуждение** (`THINK_ENABLED`) включает режим thinking для ответов модели. Он выключен по умолчанию. В чат выводится итоговый ответ, а сводки характеристик по-прежнему берутся напрямую из карточек Wiki.
-
-`data/wiki_seed.jsonl` содержит русскоязычные конспекты статей [Foxhole Wiki](https://foxhole.wiki.gg/). Исходные материалы доступны на условиях [CC BY-SA 4.0](https://foxhole.wiki.gg/wiki/Foxhole_Wiki:Copyrights). Для повторной индексации конспектов запусти команду при работающих Qdrant и Ollama.
+With Python 3.12 installed, start Ollama, Qdrant, and Open WebUI. From the repository root, pull the models, index the bundled wiki sample, and build the Open WebUI Pipe.
 
 ```sh
+ollama pull qwen3-embedding:0.6b
+ollama pull qwen3:8b
 python3 index_foxhole_wiki.py data/wiki_seed.jsonl
-```
-
-Импортёр также принимает локальный экспорт MediaWiki в XML, XML.GZ или XML.BZ2. Для XML нужен пакет `mwparserfromhell`. Импорт берёт последнюю редакцию каждой статьи, пропускает перенаправления и индексирует текст по разделам. Из `Vehicle Infobox` он отдельно сохраняет класс, фракцию, основные характеристики и названия вооружения. Остальные шаблоны MediaWiki требуют отдельной обработки.
-
-Чтобы добавить карточки к существующему индексу, запусти импорт с `--vehicles-only`. Повторный запуск обновляет карточки по стабильным ID.
-
-```bash
-python3 index_foxhole_wiki.py --vehicles-only data/raw/foxhole_wiki_2026-11-22T151031Z.xml.gz
-```
-
-### Выгрузка и обновление Foxhole Wiki
-
-Установи `mwparserfromhell` в окружение Python один раз. Он нужен для структурированных карточек техники.
-
-```sh
-python3 -m pip install mwparserfromhell
-python3 sync_foxhole_wiki.py --page 'Dunne Transport'
-python3 sync_foxhole_wiki.py --index
-```
-
-Первая команда с `--page` выводит JSONL одной статьи в stdout. Полный запуск сохраняет текущие текстовые ревизии публичных страниц всех пространств имён в `data/raw/foxhole_wiki.sqlite3`. Для статей основного пространства имён он также сохраняет HTML из MediaWiki и формирует `data/raw/foxhole_wiki_rendered.jsonl` с путями разделов, включая скрытые, вложенные и подгружаемые вкладки. Архив содержит описание и разметку страниц файлов. Бинарные вложения и история ревизий в эту выгрузку не входят.
-
-Для обновления запусти ту же команду. Скрипт сверяет каталог и ID ревизий, включая переименования и удаления, и заново рендерит статьи с изменившимися зависимостями, которые указал MediaWiki. Работа возобновляется из SQLite после прерывания. Для источников данных, которые MediaWiki не указал как зависимости, например динамических запросов Cargo, периодически запускай `python3 sync_foxhole_wiki.py --refresh --index`.
-
-`--index` обновляет коллекцию `foxhole_wiki_qwen3_06b` через Qdrant и Ollama. Команда без этого флага выгружает архив и JSONL. `--index-only` обновляет Qdrant из уже сохранённого архива. Адреса сервисов можно задать флагами `--qdrant` и `--ollama`.
-
-### CI и обновление Pipe в Open WebUI
-
-[Workflow GitHub Actions](.github/workflows/foxhole-rag.yml) проверяет код и запускает тесты на push и pull request. Деплой выполняется после успешных проверок в основной ветке. Он обновляет код существующей функции по её ID через [API Open WebUI](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/routers/functions.py), сохраняя имя и настройки функции. Qdrant и Ollama используются отдельно на сервере.
-
-Для деплоя зарегистрируй доверенный runner с меткой `foxhole-open-webui` на машине, которая видит Open WebUI. В приватном репозитории GitHub задай переменную `OPEN_WEBUI_FUNCTION_ID=foxhole_rag` и секрет Actions `OPEN_WEBUI_API_KEY` с ключом администратора. Переменная `OPEN_WEBUI_URL` нужна, если адрес на runner отличается от `http://127.0.0.1:3000`. Если в Open WebUI включено ограничение маршрутов для API-ключей, добавь путь `/api/v1/functions/id/foxhole_rag`. [Настройки API-ключей Open WebUI](https://docs.openwebui.com/features/authentication-access/api-keys/)
-
-`foxhole_rag_pipe.py` — точка входа. В пакете `foxhole_rag` отдельно лежат маршрутизация вопросов (`routing.py`), поиск (`retrieval.py`), ответы из карточек (`rendering.py`) и оформление источников (`sources.py`). Скрипт деплоя собирает их в один файл для Open WebUI.
-
-Для ручного импорта собери файл и загрузи его как Pipe в Open WebUI.
-
-```sh
 python3 deploy_foxhole_rag.py --build > /tmp/foxhole_rag_open_webui.py
 ```
 
-При заданных переменных `python3 deploy_foxhole_rag.py --dry-run` проверяет доступ к конкретной функции и сравнивает её код с результатом локальной сборки. Команда без аргументов применяет обновление и повторно читает код через API.
+For a fresh wiki-only setup, create an empty collection for the Pipe’s fallback glossary lookup if the collection is absent.
 
-## План разработки
+```sh
+curl -fsS -X PUT http://127.0.0.1:6333/collections/foxhole_full_qwen3_06b \
+  -H 'Content-Type: application/json' \
+  -d '{"vectors":{"size":1024,"distance":"Cosine"}}'
+```
 
-1. Запустить локальный чат в консоли. Стартовый вариант для проверки — Python, Ollama и модель класса 8B в 4-битном формате, например Qwen3-8B.
-2. Сделать базовый поиск по подготовленному корпусу и проверить, находит ли он нужные сообщения. Сравнить отдельные сообщения, цепочки ответов и вручную подготовленные карточки Q&A.
-3. Собрать MVP — команда `/ask` в Discord, отдельная история разговора и локальная генерация ответа по найденным источникам. Проверить уточняющие вопросы, ссылки и ответы при нехватке данных.
-4. Сравнить поиск по словам и смыслу. По очереди проверить вклад словаря сленга, объединения выдачи, учёта даты и переранжирования.
-5. Добавить ограниченный вызов инструментов для поиска, чтения обсуждения и расшифровки термина. Сравнить результат с базовым RAG, где поиск выполняется по заранее заданной схеме.
-6. Сравнить модели, квантование и размер контекста на одном наборе вопросов. Рассмотреть `llama.cpp` для настройки локального запуска и `vLLM` для экспериментов с одновременными запросами. Дообучение остаётся отдельным экспериментом.
+Import the generated file as a Pipe Function with ID `foxhole_rag` and enable it. In the Pipe settings, set `OLLAMA_URL` and `QDRANT_URL` to addresses reachable from Open WebUI. The indexer defaults to Ollama on port `11434` and Qdrant on port `6333`. Select **Foxhole RAG** in chat and ask how Basic Materials are made.
 
-Для сравнения подготовим около 50 проверочных вопросов с эталонными источниками и ожидаемым смыслом ответа. Включим сленг, продолжения диалога, устаревшие сведения и вопросы без ответа в базе. Часть примеров оставим для итоговой проверки. Для каждой версии измерим долю вопросов, по которым подходящий источник попал в первые пять результатов, правильность и подтверждённость ответов, поведение при нехватке данных, задержку и пик VRAM.
+## Data and privacy
 
-## Работа с Codex
+The bundled [wiki sample](data/wiki_seed.jsonl) contains Russian-language summaries. To build a larger index, install `mwparserfromhell` in your Python environment and run `python3 sync_foxhole_wiki.py --index`. The wiki material is available under CC BY-SA 4.0. [Foxhole Wiki copyright policy](https://foxhole.wiki.gg/wiki/Foxhole_Wiki:Copyrights)
 
-Для каждой самостоятельной подзадачи используем отдельный чат. После завершения и проверки результата начинаем следующий чат через `/clear`. Решения, которые понадобятся в следующих сессиях, фиксируем в README или рядом с кодом. Если подзадача продолжается и нужно сократить историю, используем `/compact`.
+Discord archive search is disabled by default and requires an index you supply. Keep private exports, generated indexes, and credentials outside version control.

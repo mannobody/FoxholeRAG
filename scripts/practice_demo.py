@@ -26,7 +26,7 @@ WEB = "http://127.0.0.1:13000"
 QDRANT = "http://127.0.0.1:16333"
 OLLAMA = "http://127.0.0.1:12436"
 EMBED_MODEL = "qwen3-embedding:0.6b"
-CHAT_MODEL = "qwen3:1.7b"
+CHAT_MODEL = "qwen3:8b"
 PIPE_ID = "practice_assistant"
 WEB_IMAGE = "ghcr.io/open-webui/open-webui@sha256:64a254765925c463730074700b4a242c3d6b05c3a4ab22da50aae88a50663e62"
 QDRANT_IMAGE = "qdrant/qdrant@sha256:d277592721d2e3b73f9b797b53cf05e6a5bb21382afbcac"
@@ -77,7 +77,7 @@ def container(name, image, *options):
 def start_ollama():
     env = dict(os.environ, OLLAMA_HOST=OLLAMA.removeprefix("http://"),
                OLLAMA_MODELS=str(STATE / "models"), OLLAMA_NO_CLOUD="1",
-               OLLAMA_NUM_PARALLEL="1", OLLAMA_MAX_LOADED_MODELS="1")
+               OLLAMA_NUM_PARALLEL="1", OLLAMA_MAX_LOADED_MODELS="2")
     try:
         api(f"{OLLAMA}/api/tags", timeout=2)
     except URLError:
@@ -91,6 +91,21 @@ def start_ollama():
         installed = api(f"{OLLAMA}/api/tags")["models"]
         if not any(item["name"] == model for item in installed):
             run("ollama", "pull", model, env=env)
+
+
+def verify_generation_gpu():
+    api(f"{OLLAMA}/api/chat", {
+        "model": CHAT_MODEL,
+        "messages": [{"role": "user", "content": "Ответь одним словом: готов."}],
+        "stream": False,
+        "think": False,
+        "options": {"num_ctx": 8192, "num_predict": 16},
+    }, timeout=180)
+    models = api(f"{OLLAMA}/api/ps")["models"]
+    model = next((item for item in models if item["name"] == CHAT_MODEL), None)
+    if not model or model["size_vram"] <= 0:
+        raise RuntimeError(f"{CHAT_MODEL} не использует GPU. Проверьте драйвер и доступ Ollama к видеокарте.")
+    print(f"{CHAT_MODEL}: Ollama сообщает {model['size_vram'] / 2**30:.2f} ГиБ в VRAM.")
 
 
 def signin():
@@ -155,6 +170,7 @@ def main():
         wait_for(f"{WEB}/health")
         run(sys.executable, "-B", "index_foxhole_wiki.py", "data/wiki_seed.jsonl",
             "--qdrant", QDRANT, "--ollama", OLLAMA)
+        verify_generation_gpu()
         deploy_pipe(signin())
         print(f"Стенд доступен по адресу {WEB}\n"
               f"Вход: practice@demo.local\nПароль: {STATE / 'password'}")
